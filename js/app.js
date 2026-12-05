@@ -121,15 +121,17 @@ function header() {
   const teacher = ME?.teacher && !studentView;
   const r = location.hash;
   const nav = teacher
-    ? [['#/', 'ראשי'], ['#/t/answers', 'כל התשובות'], ['#/t/stats', 'סטטיסטיקה'], ['#/t/settings', 'הגדרות']]
-    : [['#/', 'המבחנים שלי']];
+    ? [['#/', 'ראשי', 'Home'], ['#/t/answers', 'כל התשובות', 'All Answers'], ['#/t/stats', 'סטטיסטיקה', 'Statistics'], ['#/t/settings', 'הגדרות', 'Settings']]
+    : [['#/', 'המבחנים שלי', 'My Tests']];
+  // Every button on the top bar says what it is in Hebrew and, right under it, in English.
+  const two = (he, en) => `<span class="he">${he}</span><small dir="ltr" lang="en">${en}</small>`;
   $('#top').innerHTML = `
     <a class="brand" href="#/"><span class="mark">א</span><span><b>${h(SITE.name)}</b><small>${h(SITE.tagline)}</small></span></a>
-    ${ME ? `<nav>${nav.map(([href, l]) => `<a href="${href}" class="${(href === '#/' ? r === '' || r === '#/' : r.startsWith(href)) ? 'on' : ''}">${l}</a>`).join('')}</nav>
+    ${ME ? `<nav>${nav.map(([href, he, en]) => `<a href="${href}" class="${(href === '#/' ? r === '' || r === '#/' : r.startsWith(href)) ? 'on' : ''}">${two(he, en)}</a>`).join('')}</nav>
     <div class="who">
-      ${ME.teacher && !studentView ? '<button class="btn sm mock-btn" id="swap">🎒 כניסה כתלמידה</button>' : ''}
+      ${ME.teacher && !studentView ? `<button class="btn sm mock-btn two" id="swap">${two('🎒 כניסה כתלמידה', 'View as a student')}</button>` : ''}
       <span class="avatar" title="${h(ME.email)}">${ME.photo ? `<img src="${h(ME.photo)}" alt="" referrerpolicy="no-referrer">` : initials(ME.name)}</span>
-      <button class="btn ghost sm" id="out">יציאה</button>
+      <button class="btn ghost sm two" id="out">${two('יציאה', 'Sign out')}</button>
     </div>` : ''}
 `;
   $('.sv-banner')?.remove();
