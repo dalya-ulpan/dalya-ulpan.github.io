@@ -197,6 +197,7 @@ async function route(keep = false) {
     if (parts[0] === 'result') return await resultPage(parts[1]);
     if (parts[0] === 't' && ME.teacher) {
       if (parts[1] === 'board') return await board(parts[2]);
+      if (parts[1] === 'try') return await takeTest(parts[2], true);
       if (parts[1] === 'student') return await studentPage(parts[2]);
       if (parts[1] === 'answers') return await answersPage();
       if (parts[1] === 'stats') return await statsPage();
@@ -296,10 +297,16 @@ function filledSentence(q, k) {
   return `<p class="filled" dir="rtl">${h(a)}<b>${h(k.accept[0])}</b>${h(rest.join('______'))}</p>`;
 }
 
-async function takeTest(id) {
+// The strip a teacher sees while trying a test the way a student gets it.
+// slim = while answering, so the question itself stays at the top of a small screen.
+const tryBanner = (id, slim = false) => `<div class="try-banner ${slim ? 'slim' : ''}"><span><b>👀 ככה התלמידים רואים את המבחן</b>${slim ? '' : '<span>זה רק ניסיון שלך, כדי לראות ולהרגיש את המבחן. שום תשובה לא נשמרת ולא נספרת.</span>'}</span><a class="btn sm" href="#/t/board/${encodeURIComponent(id)}">${slim ? 'סיום ←' : 'סיום וחזרה לעמוד המבחן ←'}</a></div>`;
+
+// preview = the teacher tries the test exactly as a student gets it (also a hidden test). Nothing is saved.
+async function takeTest(id, preview = false) {
   const [test, key] = await Promise.all([S.getTest(id), S.getKey(id)]);
   if (!test) throw new Error('המבחן לא נמצא.');
-  let sub = await S.getMySubmission(id);
+  const top = preview ? tryBanner(id) : '';
+  let sub = preview ? null : await S.getMySubmission(id);
   if (sub?.submitted) { location.hash = `#/result/${encodeURIComponent(id)}`; return; }
   const qs = test.questions || [];
   const answers = { ...(sub?.answers || {}) };
@@ -309,8 +316,8 @@ async function takeTest(id) {
 
   if (!sub) {
     app.innerHTML = `
-      <div class="page narrow">
-        <a href="#/" class="back">→ המבחנים שלי</a>
+      <div class="page narrow">${top}
+        ${preview ? '' : '<a href="#/" class="back">→ המבחנים שלי</a>'}
         <div class="card intro">
           <div class="paint p1"></div><div class="paint p2"></div>
           <h1>${bd(test.title)}</h1><p class="muted big">${bd(test.subtitle || '')}</p>
@@ -326,7 +333,8 @@ async function takeTest(id) {
       </div>`;
     $('#enbtn').addEventListener('click', () => { const en = $('#enfb'); en.hidden = !en.hidden; $('#enbtn').setAttribute('aria-expanded', String(!en.hidden)); });
     await new Promise((r) => $('#start').addEventListener('click', r));
-    sub = await S.startSubmission(id);
+    if (!preview) sub = await S.startSubmission(id);
+    window.scrollTo(0, 0);
   }
 
   const draw = () => {
@@ -339,8 +347,8 @@ async function takeTest(id) {
     }).join('');
     const input = q.type === 'fill' ? `<input class="blank" id="fill" dir="rtl" lang="he" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="…" aria-label="המילה החסרה">` : '';
     app.innerHTML = `
-      <div class="page narrow play">
-        <div class="play-top"><a href="#/" class="back">→ יציאה (התשובות נשמרות)</a><span class="streak ${streak >= 3 ? 'on' : ''}">🔥 ${streak}</span></div>
+      <div class="page narrow play">${preview ? tryBanner(id, true) : ''}
+        <div class="play-top">${preview ? '<span></span>' : '<a href="#/" class="back">→ יציאה (התשובות נשמרות)</a>'}<span class="streak ${streak >= 3 ? 'on' : ''}">🔥 ${streak}</span></div>
         <div class="dots">${dots}</div>
         <div class="card qcard" data-type="${q.type}">
           <div class="qmeta"><span>שאלה ${i + 1} מתוך ${qs.length}</span><span class="qlabel">${qLabel(q)}</span></div>
@@ -376,7 +384,7 @@ async function takeTest(id) {
     const ok = gradeOne(q, value);
     const near = q.type === 'fill' && fillStatus(value, k.accept) === 'near';
     streak = ok ? streak + 1 : 0;
-    S.saveAnswer(id, q.id, value).catch((e) => { console.warn(e); setTimeout(() => S.saveAnswer(id, q.id, value).catch(() => {}), 3000); });
+    if (!preview) S.saveAnswer(id, q.id, value).catch((e) => { console.warn(e); setTimeout(() => S.saveAnswer(id, q.id, value).catch(() => {}), 3000); });
 
     if (q.type === 'mc') {
       $$('.opt').forEach((b) => {
@@ -417,6 +425,7 @@ async function takeTest(id) {
   }
 
   async function finish() {
+    if (preview) { window.scrollTo(0, 0); return resultPage(id, { test, key, sub: { id: '', answers, submitted: true, submittedAt: Date.now() } }); }
     loading();
     try { await S.submit(id, answers); } catch (e) { console.warn(e); }
     location.hash = `#/result/${encodeURIComponent(id)}`;
@@ -438,18 +447,18 @@ function endMessage(pct) {
   return ['כל התחלה קשה, וזה בסדר גמור!', 'עברו על ההסברים למטה. בפעם הבאה זה יהיה קל יותר.'];
 }
 
-async function resultPage(id) {
-  const [test, sub, key] = await Promise.all([S.getTest(id), S.getMySubmission(id), S.getKey(id)]);
+// pre = the end of a teacher's try-out: the answers come from memory, nothing was saved.
+async function resultPage(id, pre) {
+  const [test, sub, key] = pre ? [pre.test, pre.sub, pre.key] : await Promise.all([S.getTest(id), S.getMySubmission(id), S.getKey(id)]);
   if (!test) throw new Error('המבחן לא נמצא.');
   if (!sub?.submitted) { location.hash = `#/test/${encodeURIComponent(id)}`; return; }
-  const grade = await S.getMyGrade(id);
+  const grade = pre ? null : await S.getMyGrade(id);
   const g = gradeOf(test, key, sub, grade);
   const myTries = [...(sub.attempts || []).filter((a) => a.submittedAt).map((a) => ({ pct: gradeOf(test, key, a, grade, true).pct })), { pct: g.pct }];
   const [t1, t2] = endMessage(g.pct);
   const fresh = Date.now() - (sub.submittedAt || 0) < 15000;
   app.innerHTML = `
-    <div class="page narrow">
-      <a href="#/" class="back">→ המבחנים שלי</a>
+    <div class="page narrow">${pre ? tryBanner(id) : '<a href="#/" class="back">→ המבחנים שלי</a>'}
       <div class="card result-head">
         <div class="paint p1"></div><div class="paint p3"></div>
         ${ring(g.pct)}
@@ -469,11 +478,11 @@ async function resultPage(id) {
           </div>
         </div>`).join('')}
       ${myTries.length > 1 ? `<p class="center-t muted">הציונים שלך במבחן הזה: ${triesText(myTries)}</p>` : ''}
-      <div class="center"><a class="btn primary" href="#/">חזרה למבחנים</a> <button class="btn" id="again">לעשות את המבחן שוב</button></div>
-      <p class="center-t muted small">אפשר לעשות את המבחן שוב כמה פעמים שרוצים. כל הציונים נשמרים, ו${h(SITE.teacher.split(' ')[0])} רואה את כולם.</p>
-      <p class="center-t muted small" dir="ltr" lang="en">You can take the test again as many times as you like. Every grade is saved, and ${h(SITE.teacherEn || 'your teacher')} sees all of them.</p>
+      <div class="center">${pre ? `<a class="btn primary" href="#/t/board/${encodeURIComponent(id)}">סיום וחזרה לעמוד המבחן</a>` : '<a class="btn primary" href="#/">חזרה למבחנים</a>'} <button class="btn" id="again">לעשות את המבחן שוב</button></div>
+      ${pre ? '<p class="center-t muted small">זה מה שהתלמידים רואים בסוף המבחן. התשובות שלך לא נשמרו.</p>' : `<p class="center-t muted small">אפשר לעשות את המבחן שוב כמה פעמים שרוצים. כל הציונים נשמרים, ו${h(SITE.teacher.split(' ')[0])} רואה את כולם.</p>
+      <p class="center-t muted small" dir="ltr" lang="en">You can take the test again as many times as you like. Every grade is saved, and ${h(SITE.teacherEn || 'your teacher')} sees all of them.</p>`}
     </div>`;
-  $('#again').addEventListener('click', async (e) => { e.currentTarget.disabled = true; await S.reopen(sub.id); location.hash = `#/test/${encodeURIComponent(id)}`; });
+  $('#again').addEventListener('click', async (e) => { if (pre) { window.scrollTo(0, 0); return takeTest(id, true); } e.currentTarget.disabled = true; await S.reopen(sub.id); location.hash = `#/test/${encodeURIComponent(id)}`; });
   if (fresh && g.pct >= 50) confetti(g.pct >= 85 ? 160 : 90);
 }
 
@@ -658,12 +667,13 @@ async function dashboard() {
       <section class="card sect">
         <div class="sect-h"><h2>המבחנים</h2><span class="actions"><a class="btn sm primary" href="#/t/edit/new">+ מבחן חדש</a><a class="btn sm" href="#/t/import">ייבוא מ-<bdi dir="ltr">Google Forms</bdi></a></span></div>
         <p class="muted small">התלמידים רואים רק מבחן שהמתג שלו דלוק (ירוק). מדליקים כשרוצים לשחרר את המבחן לכיתה. החצים משנים את הסדר שבו המבחנים מופיעים.</p>
+        <p class="muted small"><b>👀 לראות את המבחן כמו תלמיד/ה</b> פותח את המבחן בדיוק כמו שהתלמידים מקבלים אותו, שאלה אחרי שאלה. זה עובד גם במבחן מוסתר, ושום דבר לא נשמר.</p>
         <div class="tests-list">${a.perTest.map((p, i) => `
           <div class="tline">
             <label class="switch pub"><input type="checkbox" data-pub="${h(p.t.id)}" ${p.t.published ? 'checked' : ''}><i></i><span>${p.t.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
             <span class="tl-name"><b>${bd(p.t.title)}</b> <span class="muted">${bd(p.t.subtitle || '')}</span><small class="muted">${(p.t.questions || []).length} שאלות</small></span>
             <span class="tl-num muted">${p.done.length}${users.length ? ` מתוך ${users.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b>` : ''}</span>
-            <span class="tl-act"><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות ותשובות</a><a class="btn sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכת השאלות</a><span class="order"><small class="muted">סדר</small><button class="btn xs" data-move="-1" data-i="${i}" title="להזיז למעלה" aria-label="להזיז למעלה" ${i ? '' : 'disabled'}>↑</button><button class="btn xs" data-move="1" data-i="${i}" title="להזיז למטה" aria-label="להזיז למטה" ${i < a.perTest.length - 1 ? '' : 'disabled'}>↓</button></span></span>
+            <span class="tl-act"><a class="btn sm try-btn" href="#/t/try/${encodeURIComponent(p.t.id)}">👀 לראות את המבחן כמו תלמיד/ה</a><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות ותשובות</a><a class="btn sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכת השאלות</a><span class="order"><small class="muted">סדר</small><button class="btn xs" data-move="-1" data-i="${i}" title="להזיז למעלה" aria-label="להזיז למעלה" ${i ? '' : 'disabled'}>↑</button><button class="btn xs" data-move="1" data-i="${i}" title="להזיז למטה" aria-label="להזיז למטה" ${i < a.perTest.length - 1 ? '' : 'disabled'}>↓</button></span></span>
           </div>`).join('') || '<p class="muted">אין עדיין מבחנים.</p>'}</div>
         ${a.archived.length ? `<div class="removed"><h3>מבחנים שהוסרו</h3>${a.archived.map((t) => `<div class="rline"><span><b>${bd(t.title)}</b> <span class="muted">${bd(t.subtitle || '')}</span></span><button class="btn sm" data-restore="${h(t.id)}">החזרה</button></div>`).join('')}<p class="muted small">מבחן שמחזירים חוזר מוסתר. התוצאות שלו נשמרו.</p></div>` : ''}
       </section>
@@ -771,6 +781,7 @@ async function board(id) {
         <p class="muted">${qs.length} שאלות${test.archived ? ' · <span class="chip">המבחן הוסר</span>' : ''}</p></div>
         <div class="actions">
           <label class="switch pub"><input type="checkbox" id="pub" ${test.published ? 'checked' : ''}><i></i><span>${test.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
+          <a class="btn sm try-btn" href="#/t/try/${encodeURIComponent(id)}">👀 לראות את המבחן כמו תלמיד/ה</a>
           <a class="btn sm primary" href="${edit}">עריכת השאלות</a>
           <button class="btn sm" id="csv">ייצוא התוצאות לאקסל</button>
         </div></div>
