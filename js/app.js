@@ -1,4 +1,4 @@
-import { SITE, firebaseConfig, OWNERS } from './config.js';
+import { SITE, firebaseConfig, OWNERS, ADMIN_ROLES } from './config.js';
 import { gradeSubmission, fillStatus, clean } from './grade.js';
 
 const params = new URLSearchParams(location.search);
@@ -72,6 +72,21 @@ function modal(html, buttons = [{ label: 'אישור', value: true, cls: 'primar
   });
 }
 
+// A small box that asks for one line of text. Gives back the text, or undefined if cancelled.
+function askText(title, value = '', hint = '') {
+  return new Promise((resolve) => {
+    const m = document.createElement('div');
+    m.className = 'modal-back';
+    m.innerHTML = `<form class="modal" role="dialog"><h2>${h(title)}</h2><input dir="auto" value="${h(value)}" required>${hint ? `<p class="muted small">${h(hint)}</p>` : ''}<div class="modal-btns"><button type="button" class="btn" data-x>ביטול</button><button class="btn primary">שמירה</button></div></form>`;
+    const close = (v) => { m.remove(); resolve(v); };
+    m.addEventListener('click', (e) => { if (e.target === m || e.target.closest('[data-x]')) close(undefined); });
+    $('form', m).addEventListener('submit', (e) => { e.preventDefault(); close($('input', m).value.trim().replace(/\s+/g, ' ')); });
+    document.body.append(m);
+    $('input', m).focus();
+    $('input', m).select();
+  });
+}
+
 function download(name, text, type = 'application/json') {
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -106,7 +121,7 @@ function header() {
   const teacher = ME?.teacher && !studentView;
   const r = location.hash;
   const nav = teacher
-    ? [['#/', 'ראשי'], ['#/t/students', 'תלמידים'], ['#/t/stats', 'סטטיסטיקה'], ['#/t/settings', 'הגדרות']]
+    ? [['#/', 'ראשי'], ['#/t/answers', 'כל התשובות'], ['#/t/stats', 'סטטיסטיקה'], ['#/t/settings', 'הגדרות']]
     : [['#/', 'המבחנים שלי']];
   $('#top').innerHTML = `
     <a class="brand" href="#/"><span class="mark">א</span><span><b>${h(SITE.name)}</b><small>${h(SITE.tagline)}</small></span></a>
@@ -167,21 +182,21 @@ function signInPage() {
 }
 
 // ---------- router ----------
-async function route() {
+// keep = draw the same page again after a change, in place (no jump to the top, no loading dots).
+async function route(keep = false) {
   if (!ME) return signInPage();
   header();
   const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   const teacher = ME.teacher && !studentView;
-  window.scrollTo(0, 0);
-  loading();
+  if (!keep) { window.scrollTo(0, 0); loading(); }
   try {
     if (!ME.teacher && !ME.fullName) return namePage();
     if (parts[0] === 'test') return await takeTest(parts[1]);
     if (parts[0] === 'result') return await resultPage(parts[1]);
     if (parts[0] === 't' && ME.teacher) {
-      if (parts[1] === 'board') return await board(parts[2], parts[3]);
-      if (parts[1] === 'students') return await studentsPage();
+      if (parts[1] === 'board') return await board(parts[2]);
       if (parts[1] === 'student') return await studentPage(parts[2]);
+      if (parts[1] === 'answers') return await answersPage();
       if (parts[1] === 'stats') return await statsPage();
       if (parts[1] === 'edit') return await editor(parts[2]);
       if (parts[1] === 'import') return await importPage();
@@ -193,7 +208,7 @@ async function route() {
     app.innerHTML = `<div class="page"><div class="card empty"><h2>משהו השתבש</h2><p dir="auto">${h(e.message)}</p><a class="btn" href="#/">חזרה</a></div></div>`;
   }
 }
-window.addEventListener('hashchange', route);
+window.addEventListener('hashchange', () => route());
 
 // ---------- student ----------
 // Asked once, at the first sign-in: Google names are often a nickname or a first name only.
@@ -426,8 +441,8 @@ async function resultPage(id) {
   if (!test) throw new Error('המבחן לא נמצא.');
   if (!sub?.submitted) { location.hash = `#/test/${encodeURIComponent(id)}`; return; }
   const grade = await S.getMyGrade(id);
-  const g = gradeSubmission(test, key, sub, grade?.overrides);
-  const myTries = [...(sub.attempts || []).filter((a) => a.submittedAt).map((a) => ({ pct: gradeSubmission(test, key, a).pct })), { pct: g.pct }];
+  const g = gradeOf(test, key, sub, grade);
+  const myTries = [...(sub.attempts || []).filter((a) => a.submittedAt).map((a) => ({ pct: gradeOf(test, key, a, grade, true).pct })), { pct: g.pct }];
   const [t1, t2] = endMessage(g.pct);
   const fresh = Date.now() - (sub.submittedAt || 0) < 15000;
   app.innerHTML = `
@@ -463,15 +478,37 @@ async function resultPage(id) {
 // ---------- teacher ----------
 async function teacherEmails() { return new Set(OWNERS); }
 
+// A mark the teacher gave by hand belongs to the answer it was given for. If the student redoes the test
+// and answers differently, the mark does not carry over. old = an earlier try: only an exact match counts.
+function ovFor(grade, answers, old = false) {
+  const out = {};
+  for (const [qid, v] of Object.entries(grade?.overrides || {})) {
+    const g = grade.given?.[qid];
+    if (g == null ? !old : String(g) === String(answers?.[qid] ?? '')) out[qid] = v;
+  }
+  return out;
+}
+const gradeOf = (t, key, s, grade, old) => gradeSubmission(t, key, s, ovFor(grade, s?.answers, old));
+
 async function loadAll() {
-  const [tests, allSubs, grades, users, tEmails] = await Promise.all([S.listTests(), S.listSubmissions(), S.listGrades(), S.listUsers(), teacherEmails()]);
+  const [tests, allSubs, grades, users, tEmails, roster] = await Promise.all([S.listTests(), S.listSubmissions(), S.listGrades(), S.listUsers(), teacherEmails(), S.getConfig('students')]);
   const keys = Object.fromEntries(await Promise.all(tests.map(async (t) => [t.id, await S.getKey(t.id)])));
-  // Teachers' own tries (student view) stay out of the class numbers.
-  // The full name a student typed wins over the Google account name, everywhere.
-  const names = Object.fromEntries(users.map((u) => [u.id, u.fullName || u.name]));
-  users.forEach((u) => (u.name = names[u.id]));
-  const subs = allSubs.filter((s) => !tEmails.has(s.email)).map((s) => ({ ...s, name: names[s.uid] || s.name }));
-  return { tests, subs, grades, users: users.filter((u) => !tEmails.has(u.email)), keys };
+  // The teacher's own fixes per student (name, private note, removed from the list) live in one teacher-only record.
+  // The name shown everywhere: the teacher's fix, else the full name the student typed, else the Google account name.
+  for (const u of users) {
+    const fix = roster[u.id] || {};
+    u.googleName = u.name;
+    u.typedName = u.fullName || '';
+    u.name = fix.name || u.fullName || u.name;
+    u.note = fix.note || '';
+    u.hidden = !!fix.hidden;
+  }
+  const names = Object.fromEntries(users.map((u) => [u.id, u.name]));
+  // Teachers' own tries (student view) and removed students stay out of the class numbers.
+  const students = users.filter((u) => !tEmails.has(u.email));
+  const gone = new Set(students.filter((u) => u.hidden).map((u) => u.id));
+  const subs = allSubs.filter((s) => !tEmails.has(s.email) && !gone.has(s.uid)).map((s) => ({ ...s, name: names[s.uid] || s.name }));
+  return { tests, subs, grades, users: students.filter((u) => !u.hidden), removed: students.filter((u) => u.hidden), keys };
 }
 
 const millis = (v) => (v?.toMillis ? v.toMillis() : v?.seconds ? v.seconds * 1000 : v || null);
@@ -497,13 +534,15 @@ function analyze({ tests, subs, grades, users, keys }) {
     const ts = subs.filter((s) => s.testId === t.id);
     const graded = ts.map((s) => {
       // Every finished try, oldest first. While a student redoes the test, the last finished try still counts.
-      const tries = (s.attempts || []).filter((a) => a.submittedAt).map((a) => ({ pct: gradeSubmission(t, key, a).pct, at: millis(a.submittedAt) }));
-      const last = (s.attempts || []).filter((a) => a.submittedAt).at(-1);
+      const gr = grades[s.id];
+      const finished = (s.attempts || []).filter((a) => a.submittedAt);
+      const tries = finished.map((a) => ({ pct: gradeOf(t, key, a, gr, true).pct, at: millis(a.submittedAt) }));
+      const last = finished.at(-1);
       if (!s.submitted && last) {
         const prev = { ...s, answers: last.answers, submitted: true, submittedAt: millis(last.submittedAt), retrying: true };
-        return { s: prev, g: gradeSubmission(t, key, prev), tries };
+        return { s: prev, g: gradeOf(t, key, prev, gr, true), tries };
       }
-      const g = gradeSubmission(t, key, s, grades[s.id]?.overrides);
+      const g = gradeOf(t, key, s, gr);
       if (s.submitted) tries.push({ pct: g.pct, at: s.submittedAt });
       return { s, g, tries };
     });
@@ -518,7 +557,7 @@ function analyze({ tests, subs, grades, users, keys }) {
     });
     return { t, key, graded, done, scores, avg: avgOf(scores), median: medianOf(scores), inProgress: graded.length - done.length, notStarted: users.filter((u) => !started.has(u.id)), qs };
   });
-  return { live, perTest };
+  return { live, perTest, archived: tests.filter((t) => t.archived) };
 }
 
 function insightsFor(a, users) {
@@ -583,14 +622,15 @@ function studentRows(data, a) {
 }
 
 function studentsTable(rows, a) {
-  if (!rows.length) return '<p class="muted">עוד אין תלמידים. כשתלמיד/ה ייכנס/תיכנס לאתר, השם יופיע כאן.</p>';
-  return `<div class="table-wrap"><table class="stable">
-    <thead><tr><th class="name">שם</th>${a.perTest.map((p) => `<th>${bd(p.t.title)}</th>`).join('')}<th>ממוצע</th><th></th></tr></thead>
+  if (!rows.length) return '<p class="muted">עוד אין תלמידים. כשתלמיד/ה ייכנס/תיכנס לאתר עם <bdi dir="ltr">Gmail</bdi>, השם יופיע כאן לבד.</p>';
+  return `<div class="table-wrap"><table class="stable cards">
+    <thead><tr><th class="name">שם</th>${a.perTest.map((p) => `<th>${bd(p.t.title)}</th>`).join('')}<th>ממוצע</th><th>נכנס/ה לאחרונה</th><th></th></tr></thead>
     <tbody>${rows.map(({ u, mine, avg }) => `<tr class="go-row" data-href="#/t/student/${encodeURIComponent(u.id)}">
       <td class="name"><a href="#/t/student/${encodeURIComponent(u.id)}"><span class="avatar sm">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : initials(u.name)}</span><span><b>${bd(u.name)}</b><small><bdi dir="ltr">${h(u.email)}</bdi></small></span></a></td>
-      ${mine.map(({ x }) => `<td>${!x ? '<span class="muted small">לא התחיל/ה</span>' : x.s.submitted ? `<span class="score ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total}</bdi></span>${x.tries.length > 1 ? `<small class="tries">${x.tries.length} ניסיונות</small>` : ''}${x.s.retrying ? '<small class="chip progress">עושה שוב</small>' : ''}` : '<span class="chip progress">באמצע</span>'}</td>`).join('')}
-      <td><b><bdi dir="ltr">${avg != null ? avg + '%' : '–'}</bdi></b></td>
-      <td><a class="btn sm" href="#/t/student/${encodeURIComponent(u.id)}">כל התשובות ←</a></td></tr>`).join('')}</tbody>
+      ${mine.map(({ p, x }) => `<td data-l="${h(p.t.title)}">${!x ? '<span class="muted small">לא התחיל/ה</span>' : x.s.submitted ? `<span class="score ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total}</bdi></span>${x.tries.length > 1 ? `<small class="tries">${x.tries.length} ניסיונות</small>` : ''}${x.s.retrying ? '<small class="chip progress">עושה שוב</small>' : ''}` : '<span class="chip progress">באמצע</span>'}</td>`).join('')}
+      <td data-l="ממוצע"><b><bdi dir="ltr">${avg != null ? avg + '%' : '–'}</bdi></b></td>
+      <td data-l="נכנס/ה לאחרונה"><span class="muted small">${u.lastSeen ? when(u.lastSeen) : '–'}</span></td>
+      <td class="act"><a class="btn sm" href="#/t/student/${encodeURIComponent(u.id)}">פרטים ותשובות ←</a></td></tr>`).join('')}</tbody>
   </table></div>`;
 }
 const rowLinks = () => $$('.go-row').forEach((r) => r.addEventListener('click', (e) => { if (!e.target.closest('a,button')) location.hash = r.dataset.href; }));
@@ -598,35 +638,52 @@ const rowLinks = () => $$('.go-row').forEach((r) => r.addEventListener('click', 
 async function dashboard() {
   const data = await loadAll();
   const a = analyze(data);
-  const { users, keys } = data;
+  const { users, keys, removed } = data;
   const allScores = a.perTest.flatMap((p) => p.scores);
   const hard = a.perTest.flatMap((p) => p.qs.filter((q) => q.n >= 1).map((q) => ({ ...q, t: p.t }))).sort((x, y) => x.pct - y.pct).slice(0, 3);
+  const shown = a.perTest.filter((p) => p.t.published).length;
+  const answersN = a.perTest.reduce((n, p) => n + p.qs.reduce((m, q) => m + q.n, 0), 0);
   app.innerHTML = `
     <div class="page">
-      <div class="greet"><h1>שלום, ${bd(first(ME.name))}</h1><p class="muted">התלמידים, המבחנים והסטטיסטיקה של הכיתה, הכל בעמוד אחד.</p></div>
+      <div class="greet"><h1>שלום, ${bd(first(ME.name))}</h1><p class="muted">כל מה שיש באתר נמצא כאן: המבחנים, התלמידים וכל התשובות. כל דבר אפשר לפתוח, לראות ולשנות.</p></div>
+      <div class="kpis">
+        <div class="kpi"><span>תלמידים</span><b>${users.length}</b></div>
+        <div class="kpi"><span>מבחנים שהתלמידים רואים</span><b>${shown}<small> מתוך ${a.perTest.length}</small></b></div>
+        <div class="kpi"><span>מבחנים שהושלמו</span><b>${allScores.length}</b></div>
+        <div class="kpi"><span>ממוצע הכיתה</span><b><bdi dir="ltr">${allScores.length ? avgOf(allScores) + '%' : '–'}</bdi></b></div>
+      </div>
 
       <section class="card sect">
-        <div class="sect-h"><h2>התלמידים</h2><span class="muted">${users.length ? `${users.length} תלמידים · לחיצה על שם מראה כל תשובה ותשובה` : ''}</span></div>
-        ${studentsTable(studentRows(data, a), a)}
-      </section>
-
-      <section class="card sect">
-        <div class="sect-h"><h2>המבחנים</h2><span class="actions"><a class="btn sm" href="#/t/edit/new">+ מבחן חדש</a><a class="btn sm" href="#/t/import">ייבוא מ-<bdi dir="ltr">Google Forms</bdi></a></span></div>
-        <p class="muted small">התלמידים רואים רק מבחן שהמתג שלו דלוק. מדליקים כשרוצים לשחרר את המבחן לכיתה.</p>
-        <div class="tests-list">${a.perTest.map((p) => `
+        <div class="sect-h"><h2>המבחנים</h2><span class="actions"><a class="btn sm primary" href="#/t/edit/new">+ מבחן חדש</a><a class="btn sm" href="#/t/import">ייבוא מ-<bdi dir="ltr">Google Forms</bdi></a></span></div>
+        <p class="muted small">התלמידים רואים רק מבחן שהמתג שלו דלוק (ירוק). מדליקים כשרוצים לשחרר את המבחן לכיתה. החצים משנים את הסדר שבו המבחנים מופיעים.</p>
+        <div class="tests-list">${a.perTest.map((p, i) => `
           <div class="tline">
             <label class="switch pub"><input type="checkbox" data-pub="${h(p.t.id)}" ${p.t.published ? 'checked' : ''}><i></i><span>${p.t.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
-            <span class="tl-name"><b>${bd(p.t.title)}</b> <span class="muted">${bd(p.t.subtitle || '')}</span></span>
+            <span class="tl-name"><b>${bd(p.t.title)}</b> <span class="muted">${bd(p.t.subtitle || '')}</span><small class="muted">${(p.t.questions || []).length} שאלות</small></span>
             <span class="tl-num muted">${p.done.length}${users.length ? ` מתוך ${users.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b>` : ''}</span>
-            <span class="tl-act"><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות</a><a class="btn ghost sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכה</a></span>
+            <span class="tl-act"><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות ותשובות</a><a class="btn sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכת השאלות</a><span class="order"><small class="muted">סדר</small><button class="btn xs" data-move="-1" data-i="${i}" title="להזיז למעלה" aria-label="להזיז למעלה" ${i ? '' : 'disabled'}>↑</button><button class="btn xs" data-move="1" data-i="${i}" title="להזיז למטה" aria-label="להזיז למטה" ${i < a.perTest.length - 1 ? '' : 'disabled'}>↓</button></span></span>
           </div>`).join('') || '<p class="muted">אין עדיין מבחנים.</p>'}</div>
+        ${a.archived.length ? `<div class="removed"><h3>מבחנים שהוסרו</h3>${a.archived.map((t) => `<div class="rline"><span><b>${bd(t.title)}</b> <span class="muted">${bd(t.subtitle || '')}</span></span><button class="btn sm" data-restore="${h(t.id)}">החזרה</button></div>`).join('')}<p class="muted small">מבחן שמחזירים חוזר מוסתר. התוצאות שלו נשמרו.</p></div>` : ''}
       </section>
 
-      <a class="card sect link-card" href="#/t/stats">
-        <span><h2>סטטיסטיקה של הכיתה</h2>
-        <span class="muted">${allScores.length ? `ממוצע הכיתה <b><bdi dir="ltr">${avgOf(allScores)}%</bdi></b> · ${allScores.length} מבחנים הושלמו${hard.length ? ` · הכי קשה: ${hard.map((q) => bd(q.word)).join(', ')}` : ''}` : 'תופיע אחרי שתלמידים יסיימו מבחן.'}</span></span>
-        <span class="go">לכל הסטטיסטיקה ←</span>
-      </a>
+      <section class="card sect">
+        <div class="sect-h"><h2>התלמידים</h2><span class="muted">${users.length ? 'לחיצה על שם פותחת את כל הפרטים והתשובות של התלמיד/ה. שם אפשר גם לשנות.' : ''}</span></div>
+        ${studentsTable(studentRows(data, a), a)}
+        ${removed.length ? `<div class="removed"><h3>תלמידים שהוסרו מהרשימה</h3>${removed.map((u) => `<div class="rline"><span><b>${bd(u.name)}</b> <small class="muted"><bdi dir="ltr">${h(u.email)}</bdi></small></span><button class="btn sm" data-back="${h(u.id)}">החזרה לרשימה</button></div>`).join('')}</div>` : ''}
+      </section>
+
+      <div class="doors">
+        <a class="card sect link-card" href="#/t/answers">
+          <span><h2>כל התשובות</h2>
+          <span class="muted">${answersN ? `${answersN} תשובות, בטבלה אחת. אפשר לבחור תלמיד/ה או מבחן, ולתקן סימון של תשובה.` : 'כל תשובה של כל תלמיד/ה תופיע כאן, בטבלה אחת.'}</span></span>
+          <span class="go">לכל התשובות ←</span>
+        </a>
+        <a class="card sect link-card" href="#/t/stats">
+          <span><h2>סטטיסטיקה של הכיתה</h2>
+          <span class="muted">${allScores.length ? `ממוצע הכיתה <b><bdi dir="ltr">${avgOf(allScores)}%</bdi></b>${hard.length ? ` · הכי קשה: ${hard.map((q) => bd(q.word)).join(', ')}` : ''}` : 'תופיע אחרי שתלמידים יסיימו מבחן.'}</span></span>
+          <span class="go">לכל הסטטיסטיקה ←</span>
+        </a>
+      </div>
     </div>`;
   rowLinks();
   $$('[data-pub]').forEach((c) => c.addEventListener('change', async () => {
@@ -640,11 +697,58 @@ async function dashboard() {
     } catch (e) { c.checked = !c.checked; toast('לא נשמר: ' + e.message, 'bad'); }
     c.disabled = false;
   }));
+  $$('[data-move]').forEach((b) => b.addEventListener('click', async () => {
+    const list = a.perTest.map((p) => p.t);
+    const i = +b.dataset.i, j = i + +b.dataset.move;
+    [list[i], list[j]] = [list[j], list[i]];
+    $$('[data-move]').forEach((x) => (x.disabled = true));
+    try {
+      for (const [n, t] of list.entries()) if (t.order !== n + 1) await S.saveTest({ ...t, order: n + 1 }, keys[t.id] || { answers: {} });
+      toast('הסדר נשמר');
+    } catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+    refresh();
+  }));
+  $$('[data-restore]').forEach((b) => b.addEventListener('click', async () => {
+    const t = data.tests.find((x) => x.id === b.dataset.restore);
+    b.disabled = true;
+    try { await S.saveTest({ ...t, archived: false, published: false }, keys[t.id] || { answers: {} }); toast(`"${t.title}" חזר לרשימה, מוסתר מהתלמידים`); }
+    catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+    refresh();
+  }));
+  $$('[data-back]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await S.setConfig('students', { [b.dataset.back]: { hidden: false } }); toast('חזר/ה לרשימה'); }
+    catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+    refresh();
+  }));
 }
 
 function csvCell(v) { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
 
-async function board(id, tab = 'questions') {
+// One question as Dalya reads it: the question, every option, the right answer marked in green.
+function questionCell(q, k = {}) {
+  if (q.type === 'mc') {
+    return `<div class="qtext">${bd(clean(q.prompt))}</div><div class="qopts">${(q.options || []).map((o, oi) => `<span class="tag ${k.correct != null && Number(k.correct) === oi ? 'r' : 'plain'}">${k.correct != null && Number(k.correct) === oi ? '✓ ' : ''}${bd(o)}</span>`).join('')}${k.correct == null ? '<span class="tag warn">לא הוגדרה תשובה נכונה</span>' : ''}</div>`;
+  }
+  const acc = k.accept || [];
+  return `<div class="qtext"><bdi dir="rtl" lang="he">${h(clean(q.prompt).replace(BLANK, '______'))}</bdi></div><div class="qopts"><span class="muted small">המילה החסרה:</span>${acc.map((x) => `<span class="tag r">✓ <bdi dir="rtl" lang="he">${h(x)}</bdi></span>`).join('') || '<span class="tag warn">לא הוגדרה תשובה נכונה</span>'}</div>`;
+}
+
+// What the class answered on one question: each different answer once, with how many gave it.
+function givenTags(q) {
+  const m = new Map();
+  for (const x of q.rows) {
+    const text = q.q.type === 'mc' ? q.q.options?.[x.r.given] ?? '?' : clean(x.r.given);
+    const e = m.get(text) || { text, ok: x.r.final, who: [] };
+    e.who.push(x.s.name);
+    m.set(text, e);
+  }
+  return [...m.values()].sort((x, y) => y.ok - x.ok || y.who.length - x.who.length)
+    .map((e) => `<button class="tag ${e.ok ? 'r' : 'w'}" data-who="${h(e.who.join(', '))}" data-what="${h(e.text)}">${bd(e.text)} <b>${e.who.length}</b></button>`).join('');
+}
+
+// Everything about one test, on one page: the questions with the right answers, then every student's answers.
+async function board(id) {
   const data = await loadAll();
   const a = analyze(data);
   const p = a.perTest.find((x) => x.t.id === id) || (() => { const t = data.tests.find((x) => x.id === id); return t && analyze({ ...data, tests: [{ ...t, archived: false }] }).perTest[0]; })();
@@ -654,88 +758,78 @@ async function board(id, tab = 'questions') {
   const qs = test.questions || [];
   const rowsSorted = [...graded].sort((x, y) => (y.s.submitted - x.s.submitted) || y.g.score - x.g.score || String(x.s.name).localeCompare(String(y.s.name)));
   const ins = insightsFor({ perTest: [p] }, users);
-  const hardQ = [...p.qs].sort((x, y) => (x.pct ?? 101) - (y.pct ?? 101));
   const sym = { right: '✓', wrong: '✗', near: '≈', blank: '', check: '?' };
+  const anyAnswers = p.qs.some((q) => q.n);
+  const edit = `#/t/edit/${encodeURIComponent(id)}`;
 
   app.innerHTML = `
     <div class="page wide">
       <a href="#/" class="back">→ ראשי</a>
-      <div class="greet row"><div><h1>${bd(test.title)} <span class="muted">${bd(test.subtitle || '')}</span></h1></div>
+      <div class="greet row"><div><h1>${bd(test.title)} <span class="muted">${bd(test.subtitle || '')}</span></h1>
+        <p class="muted">${qs.length} שאלות${test.archived ? ' · <span class="chip">המבחן הוסר</span>' : ''}</p></div>
         <div class="actions">
-          <label class="switch"><input type="checkbox" id="pub" ${test.published ? 'checked' : ''}><i></i>פורסם לתלמידים</label>
-          <button class="btn sm" id="csv">ייצוא לאקסל</button>
-          <a class="btn sm" href="#/t/edit/${encodeURIComponent(id)}">עריכה</a>
+          <label class="switch pub"><input type="checkbox" id="pub" ${test.published ? 'checked' : ''}><i></i><span>${test.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
+          <a class="btn sm primary" href="${edit}">עריכת השאלות</a>
+          <button class="btn sm" id="csv">ייצוא התוצאות לאקסל</button>
         </div></div>
       <div class="kpis">
-        <div class="kpi"><span>השלימו</span><b>${p.done.length}${users.length ? `<small> מתוך ${users.length}</small>` : ''}</b></div>
+        <div class="kpi"><span>סיימו</span><b>${p.done.length}${users.length ? `<small> מתוך ${users.length}</small>` : ''}</b></div>
+        <div class="kpi"><span>באמצע המבחן</span><b>${p.inProgress}</b></div>
         <div class="kpi"><span>ממוצע</span><b><bdi dir="ltr">${p.avg == null ? '–' : p.avg + '%'}</bdi></b></div>
         <div class="kpi"><span>חציון</span><b><bdi dir="ltr">${p.median == null ? '–' : p.median + '%'}</bdi></b></div>
-        <div class="kpi"><span>באמצע</span><b>${p.inProgress}</b></div>
       </div>
       ${insightBox(ins)}
-      <div class="tabs"><a href="#/t/board/${encodeURIComponent(id)}/questions" class="${tab !== 'students' ? 'on' : ''}">לפי שאלה</a><a href="#/t/board/${encodeURIComponent(id)}/students" class="${tab === 'students' ? 'on' : ''}">לפי תלמיד</a></div>
-      ${tab !== 'students' ? `
-        <div class="two">
-          <div class="card">
-            <h3>כמה צדקו בכל שאלה <span class="muted small">(מהקשה לקלה. לחיצה פותחת פירוט)</span></h3>
-            ${barList(hardQ.map((q) => ({ label: `<span class="qn">${q.i + 1}</span>${bd(q.word)}`, pct: q.pct, tone: tone(q.pct), note: q.n ? `${q.right}/${q.n}` : '', attr: `data-q="${q.i}"` })), { onClick: true })}
-          </div>
-          <div class="card">
-            <h3>איך הציונים מתפזרים</h3>
-            ${p.scores.length ? spread(p.scores) + '<p class="muted small center-t">כל עמודה = טווח ציונים. המספר = כמה תלמידים.</p>' : '<p class="muted">יופיע אחרי שתלמידים יסיימו.</p>'}
-            <div id="qdetail"></div>
-          </div>
-        </div>` : `
-        <div class="card table-wrap">
+
+      <section class="card sect">
+        <div class="sect-h"><h2>השאלות והתשובות הנכונות</h2><span class="muted">ככה המבחן בנוי. כדי לשנות שאלה, תשובה או הסבר: <a href="${edit}">עריכת השאלות</a></span></div>
+        ${test.instructions ? `<p class="tins"><span class="muted small">הוראות לתלמידים:</span> ${test.instructions.split('\n').map((l) => bd(l)).join(' ')}</p>` : ''}
+        ${qs.length ? `<div class="table-wrap"><table class="atable classq qfull cards">
+          <thead><tr><th>#</th><th>השאלה והתשובה הנכונה</th><th>ההסבר שהתלמידים רואים</th>${anyAnswers ? '<th>כמה צדקו</th><th>מה ענו</th>' : ''}</tr></thead>
+          <tbody>${p.qs.map((q) => `<tr><td class="num muted" data-l="שאלה">${q.i + 1}</td>
+            <td>${questionCell(q.q, q.key)}</td>
+            <td class="expl" data-l="ההסבר">${q.key?.explain ? bd(q.key.explain) : '<span class="muted small">אין הסבר</span>'}</td>
+            ${anyAnswers ? `<td class="qbar" data-l="כמה צדקו">${q.n ? `<span class="bt"><i class="${tone(q.pct)}" style="width:${q.pct ?? 0}%"></i></span><b><bdi dir="ltr">${q.pct}%</bdi></b> <small class="muted">${q.right}/${q.n}</small>` : '<span class="muted small">עוד לא ענו</span>'}</td>
+            <td class="given" data-l="מה ענו">${givenTags(q)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
+          ${anyAnswers ? '<p class="muted small">ב"מה ענו": ירוק = תשובה נכונה, אדום = טעות, והמספר = כמה תלמידים ענו כך. לחיצה על תשובה מראה מי ענה אותה.</p>' : '<p class="muted small">עוד אף תלמיד/ה לא ענה/תה על המבחן הזה. כשיענו, יופיע כאן ליד כל שאלה כמה צדקו ומה ענו.</p>'}`
+          : `<p class="muted">אין עדיין שאלות במבחן הזה. <a href="${edit}">הוספת שאלות</a></p>`}
+      </section>
+
+      <section class="card sect">
+        <div class="sect-h"><h2>התלמידים במבחן הזה</h2><span class="muted">${rowsSorted.length ? 'כל שורה = תלמיד/ה, כל עמודה = שאלה' : ''}</span></div>
+        ${rowsSorted.length ? `<p class="scroll-hint muted small">↔ הטבלה רחבה: גוררים אותה הצידה כדי לראות את כל השאלות.</p><div class="table-wrap">
           <table class="matrix">
             <thead><tr><th class="name">תלמיד/ה</th><th>ציון</th>${qs.map((q, n) => `<th title="${h(qWord(q, key?.answers?.[q.id]))}">${n + 1}</th>`).join('')}<th></th></tr></thead>
-            <tbody>${rowsSorted.map(({ s, g }) => `
+            <tbody>${rowsSorted.map(({ s, g, tries }) => `
               <tr class="${s.submitted ? '' : 'prog'}">
-                <td class="name"><a href="#/t/student/${encodeURIComponent(s.uid)}"><span class="avatar sm">${initials(s.name)}</span>${bd(s.name)}</a>${s.submitted ? `<small>${when(s.submittedAt)}</small>` : '<small class="chip progress">באמצע</small>'}${triesLine({ s, tries: graded.find((x) => x.s === s)?.tries || [] })}</td>
+                <td class="name"><a href="#/t/student/${encodeURIComponent(s.uid)}"><span class="avatar sm">${initials(s.name)}</span>${bd(s.name)}</a>${s.submitted ? `<small>${when(s.submittedAt)}</small>` : '<small class="chip progress">באמצע</small>'}${triesLine({ s, tries })}</td>
                 <td><span class="sc"><span class="meter sm"><i class="${pctClass(g.pct)}" style="width:${g.pct}%"></i></span><bdi dir="ltr">${g.score}/${g.total}</bdi></span></td>
                 ${g.rows.map((r) => `<td><button class="cell ${r.final ? 'right' : r.status} ${r.overridden ? 'ov' : ''}" data-s="${h(s.id)}" data-q="${r.q.id}" ${r.status === 'blank' ? 'disabled' : ''} aria-label="${r.final ? 'נכון' : r.status}">${r.overridden ? (r.final ? '✓' : '✗') : sym[r.final ? 'right' : r.status]}</button></td>`).join('')}
                 <td>${s.submitted && !s.retrying ? `<button class="btn ghost xs" data-reopen="${h(s.id)}" title="התשובות הקודמות נשמרות, והמבחן נפתח מההתחלה">ניסיון חוזר</button>` : ''}</td>
-              </tr>`).join('') || `<tr><td colspan="${qs.length + 3}" class="empty-row">עוד אף אחד לא התחיל את המבחן.</td></tr>`}</tbody>
+              </tr>`).join('')}</tbody>
           </table>
         </div>
-        <p class="legend muted small"><span class="cell right">✓</span> נכון <span class="cell wrong">✗</span> שגוי <span class="cell near">≈</span> כתיב קרוב, כדאי לבדוק. לחיצה על תשובה: לראות אותה ולסמן נכון או שגוי.</p>`}
+        <p class="legend muted small"><span class="cell right">✓</span> נכון <span class="cell wrong">✗</span> טעות <span class="cell near">≈</span> כתיב קרוב, כדאי לבדוק. לחיצה על משבצת מראה את התשובה, ושם אפשר לסמן אותה כנכונה או כטעות.</p>`
+        : `<p class="muted">עוד אף תלמיד/ה לא התחיל/ה את המבחן הזה.${test.published ? '' : ' המבחן מוסתר: התלמידים יראו אותו רק אחרי שמדליקים את המתג למעלה.'}</p>`}
+        ${rowsSorted.length && p.notStarted.length ? `<p class="small"><span class="muted">עוד לא התחילו:</span> ${p.notStarted.map((u) => bd(u.name)).join(', ')}</p>` : ''}
+      </section>
     </div>`;
 
-  const showQ = (i) => {
-    const q = p.qs[i];
-    const k = q.key || {};
-    let body = '';
-    if (q.q.type === 'mc') {
-      const counts = (q.q.options || []).map((o, oi) => ({ o, oi, c: q.rows.filter((x) => Number(x.r.given) === oi).length }));
-      body = barList(counts.map(({ o, oi, c }) => ({ label: `${bd(o)}${oi === Number(k.correct) ? ' <span class="mark-r">✓</span>' : ''}`, pct: q.n ? Math.round((100 * c) / q.n) : 0, tone: oi === Number(k.correct) ? 'good' : 'low', note: c })));
-    } else {
-      const m = new Map();
-      q.rows.forEach((x) => { const v = clean(x.r.given); const e = m.get(v) || { v, c: 0, ok: x.r.final }; e.c++; m.set(v, e); });
-      body = `<div class="typed">${[...m.values()].sort((x, y) => y.c - x.c).map((e) => `<span class="tag ${e.ok ? 'r' : 'w'}"><bdi dir="rtl">${h(e.v)}</bdi> <b>${e.c}</b></span>`).join('')}</div>`;
-    }
-    const wrongNames = q.rows.filter((x) => !x.r.final).map((x) => x.s.name);
-    $('#qdetail').innerHTML = `<div class="qd">
-      <h3>שאלה ${i + 1}</h3>
-      ${q.q.type === 'mc' ? `<div class="word sm">${bd(clean(q.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(q.q.prompt))}</p>`}
-      <p class="muted small">התשובה הנכונה: ${correctText(q.q, k)} · ${q.right} מתוך ${q.n} צדקו</p>
-      <h4>מה ענו</h4>${body}
-      ${wrongNames.length ? `<p class="small"><span class="muted">טעו:</span> ${names(wrongNames, 8)}</p>` : ''}
-    </div>`;
-    $$('.brow[data-q]').forEach((b) => b.classList.toggle('on', +b.dataset.q === i));
-  };
-  $$('.brow[data-q]').forEach((b) => b.addEventListener('click', () => showQ(+b.dataset.q)));
-  if (tab !== 'students' && hardQ[0]?.n) showQ(hardQ[0].i);
-
-  $('#pub').addEventListener('change', async (e) => { await S.saveTest({ ...test, published: e.target.checked }, key || { answers: {} }); toast(e.target.checked ? 'התלמידים רואים את המבחן' : 'המבחן הוסתר מהתלמידים'); });
+  $('#pub').addEventListener('change', async (e) => {
+    const c = e.target;
+    try {
+      await S.saveTest({ ...test, published: c.checked }, key || { answers: {} });
+      test.published = c.checked;
+      c.nextElementSibling.nextElementSibling.textContent = c.checked ? 'גלוי לתלמידים' : 'מוסתר';
+      toast(c.checked ? 'התלמידים רואים את המבחן' : 'המבחן הוסתר מהתלמידים');
+    } catch (err) { c.checked = !c.checked; toast('לא נשמר: ' + err.message, 'bad'); }
+  });
   $('#csv').addEventListener('click', () => {
     const head = ['תלמיד/ה', 'אימייל', 'מצב', 'הושלם', 'ציון', 'מתוך', 'כל הניסיונות', ...qs.map((q, n) => `שאלה ${n + 1}: ${clean(q.prompt)}`)];
-    const rows = rowsSorted.map(({ s, g }) => [s.name, s.email, s.submitted ? 'הושלם' : 'באמצע', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, (graded.find((x) => x.s === s)?.tries || []).map((x) => x.pct + '%').join(' > '), ...g.rows.map((r) => (answered(r.given) ? `${r.final ? '✓' : '✗'} ${r.q.type === 'mc' ? r.q.options?.[r.given] ?? '' : clean(r.given)}` : ''))]);
+    const rows = rowsSorted.map(({ s, g, tries }) => [s.name, s.email, s.submitted ? 'הושלם' : 'באמצע', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, tries.map((x) => x.pct + '%').join(' > '), ...g.rows.map((r) => (answered(r.given) ? `${r.final ? '✓' : '✗'} ${answerPlain(r.q, r.given)}` : ''))]);
     download(`${test.title} - תוצאות.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   });
-  $$('[data-reopen]').forEach((b) => b.addEventListener('click', async () => {
-    if (!(await modal('<h2>לתת ניסיון חוזר?</h2><p>התשובות הקודמות נשמרות בהיסטוריה, והתלמיד/ה יוכל/תוכל לעשות את המבחן מההתחלה.</p>', [{ label: 'ביטול', value: false }, { label: 'ניסיון חוזר', value: true, cls: 'primary' }]))) return;
-    await S.reopen(b.dataset.reopen); toast('אפשר לעשות את המבחן מחדש'); route();
-  }));
+  $$('[data-who]').forEach((b) => b.addEventListener('click', () => modal(`<h2>מי ענה ${bd(b.dataset.what)}</h2><p>${b.dataset.who.split(', ').map((n) => bd(n)).join('<br>')}</p>`, [{ label: 'סגירה', value: true, cls: 'primary' }])));
+  $$('[data-reopen]').forEach((b) => b.addEventListener('click', () => giveRetry(b.dataset.reopen)));
   $$('.cell[data-s]').forEach((c) => c.addEventListener('click', async () => {
     const { s, g } = graded.find((x) => x.s.id === c.dataset.s);
     const r = g.rows.find((x) => x.q.id === c.dataset.q);
@@ -744,71 +838,216 @@ async function board(id, tab = 'questions') {
       ${r.q.type === 'mc' ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
       <div class="ans"><span class="lbl">תשובה</span> ${answerText(r.q, r.given)}</div>
       <div class="ans"><span class="lbl">התשובה הנכונה</span> ${correctText(r.q, r.key)}</div>
-      <p class="muted small">${r.overridden ? `סימנת את זה כ${r.final ? 'נכון' : 'שגוי'}.` : r.status === 'near' ? 'קרוב לכתיב הנכון. ההחלטה שלך.' : 'נבדק אוטומטית.'}</p>`,
-      [{ label: 'סימון כשגוי', value: false }, { label: 'סימון כנכון', value: true, cls: 'primary' }, ...(r.overridden ? [{ label: 'חזרה לבדיקה אוטומטית', value: null }] : [])]);
+      <p class="muted small">${r.overridden ? `סימנת את זה כ${r.final ? 'נכון' : 'טעות'}.` : r.status === 'near' ? 'קרוב לכתיב הנכון. ההחלטה שלך.' : 'נבדק אוטומטית.'}</p>`,
+      [{ label: 'לסמן כטעות', value: false }, { label: 'לסמן כנכון', value: true, cls: 'primary' }, ...(r.overridden ? [{ label: 'חזרה לבדיקה אוטומטית', value: null }] : [])]);
     if (v === undefined) return;
-    await S.setOverride(s.id, id, r.q.id, v);
-    route();
+    setMark(s.id, id, r, v);
   }));
 }
 
-async function studentsPage() {
-  const data = await loadAll();
-  const a = analyze(data);
-  app.innerHTML = `<div class="page"><div class="greet"><h1>תלמידים</h1><p class="muted">${data.users.length} תלמידים. לחיצה על שם מראה כל תשובה ותשובה.</p></div>
-    <div class="card">${studentsTable(studentRows(data, a), a)}</div></div>`;
-  rowLinks();
+async function giveRetry(subId) {
+  if (!(await modal('<h2>לתת ניסיון חוזר?</h2><p>התשובות הקודמות נשמרות בהיסטוריה, והתלמיד/ה יוכל/תוכל לעשות את המבחן מההתחלה.</p>', [{ label: 'ביטול', value: false }, { label: 'ניסיון חוזר', value: true, cls: 'primary' }]))) return;
+  try { await S.reopen(subId); toast('אפשר לעשות את המבחן מחדש'); } catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+  refresh();
 }
 
 // Every try of one student on one test, oldest first, each graded on its own.
-function triesOf(raw, t, key, grades) {
+function triesOf(raw, t, key, grade) {
   if (!raw) return [];
-  const out = (raw.attempts || []).filter((x) => x.submittedAt).map((x) => ({ at: millis(x.submittedAt), g: gradeSubmission(t, key, { ...x, submitted: true }) }));
-  if (raw.submitted) out.push({ at: raw.submittedAt, g: gradeSubmission(t, key, raw, grades[raw.id]?.overrides) });
-  else if (Object.values(raw.answers || {}).some(answered)) out.push({ at: null, now: true, g: gradeSubmission(t, key, raw) });
+  const out = (raw.attempts || []).filter((x) => x.submittedAt).map((x) => ({ at: millis(x.submittedAt), g: gradeOf(t, key, x, grade, true) }));
+  if (raw.submitted) out.push({ at: raw.submittedAt, g: gradeOf(t, key, raw, grade) });
+  else if (Object.values(raw.answers || {}).some(answered)) out.push({ at: null, now: true, g: gradeOf(t, key, raw, grade) });
+  // The try that counts for the grade is the last finished one. Only there can Dalya change a mark.
+  const fin = out.filter((x) => !x.now).at(-1);
+  if (fin) fin.counts = true;
   return out;
 }
 
-function answersTable(g) {
-  return `<div class="table-wrap"><table class="atable">
-    <thead><tr><th>#</th><th>השאלה</th><th>מה ענה/תה</th><th>התשובה הנכונה</th><th></th></tr></thead>
+// ---- Dalya's own mark on one answer ----
+// The rows shown on the current page, so a button only has to carry a short key.
+const marks = new Map();
+const markKey = (subId, r) => `${subId}|${r.q.id}`;
+function markBtn(subId, testId, r) {
+  if (!answered(r.given)) return '';
+  marks.set(markKey(subId, r), { subId, testId, r });
+  const to = r.overridden ? 'auto' : r.final ? 'wrong' : 'right';
+  return `<button class="btn xs mark-btn" data-mark="${to}" data-k="${h(markKey(subId, r))}">${to === 'auto' ? 'ביטול הסימון שלי' : to === 'wrong' ? 'לסמן כטעות' : 'לסמן כנכון'}</button>`;
+}
+const markText = (r) => {
+  if (!answered(r.given)) return '<span class="muted small">לא ענה/תה</span>';
+  const base = r.final ? '<span class="mark-r">✓ נכון</span>' : '<span class="mark-w">✗ טעות</span>';
+  return base + (r.overridden ? '<small class="by-me">סימון שלך</small>' : r.status === 'near' ? '<small class="near-hint">כתיב קרוב, כדאי לבדוק</small>' : '');
+};
+function bindMarks() {
+  $$('[data-mark]').forEach((b) => b.addEventListener('click', () => {
+    const m = marks.get(b.dataset.k);
+    b.disabled = true;
+    setMark(m.subId, m.testId, m.r, b.dataset.mark === 'auto' ? null : b.dataset.mark === 'right');
+  }));
+}
+async function setMark(subId, testId, r, value) {
+  try {
+    await S.setOverride(subId, testId, r.q.id, value, value === null ? undefined : r.given);
+    toast(value === null ? 'חזר לבדיקה האוטומטית' : value ? 'סומן כנכון. הציון התעדכן.' : 'סומן כטעות. הציון התעדכן.');
+  } catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+  refresh();
+}
+// Draw the same page again after a change, without jumping back to the top.
+async function refresh() {
+  const y = window.scrollY;
+  await route(true);
+  window.scrollTo(0, y);
+}
+
+const qPlain = (q) => (q.type === 'mc' ? bd(clean(q.prompt)) : `<bdi dir="rtl" lang="he">${h(clean(q.prompt).replace(BLANK, '____'))}</bdi>`);
+const answerPlain = (q, v) => (!answered(v) ? '' : q.type === 'mc' ? q.options?.[v] ?? '' : clean(v));
+const correctPlain = (q, k) => (q.type === 'mc' ? (k?.correct != null ? q.options?.[k.correct] ?? '' : '') : k?.accept?.[0] || '');
+
+// One try, answer by answer. With subId: each answer gets a button to change its mark.
+function answersTable(g, subId, testId) {
+  return `<div class="table-wrap"><table class="atable cards">
+    <thead><tr><th>#</th><th>השאלה</th><th>מה ענה/תה</th><th>התשובה הנכונה</th><th>סימון</th>${subId ? '<th></th>' : ''}</tr></thead>
     <tbody>${g.rows.map((r, n) => {
       const st = !answered(r.given) ? 'blank' : r.final ? 'right' : 'wrong';
-      return `<tr class="${st}"><td class="muted">${n + 1}</td>
-        <td>${r.q.type === 'mc' ? bd(clean(r.q.prompt)) : `<bdi dir="rtl" lang="he">${h(clean(r.q.prompt).replace(BLANK, '____'))}</bdi>`}</td>
-        <td><b>${answerText(r.q, r.given)}</b></td>
-        <td>${r.final ? '<span class="muted">כמו התשובה</span>' : correctText(r.q, r.key)}</td>
-        <td class="mk">${st === 'right' ? '<span class="mark-r">✓ נכון</span>' : st === 'wrong' ? '<span class="mark-w">✗ טעות</span>' : '<span class="muted small">לא ענה/תה</span>'}</td></tr>`;
+      return `<tr class="${st}"><td class="num muted" data-l="שאלה">${n + 1}</td>
+        <td data-l="השאלה">${qPlain(r.q)}</td>
+        <td data-l="מה ענה/תה"><b>${answerText(r.q, r.given)}</b></td>
+        <td class="corr" data-l="התשובה הנכונה">${correctText(r.q, r.key)}</td>
+        <td class="mk" data-l="סימון">${markText(r)}</td>
+        ${subId ? `<td class="act">${markBtn(subId, testId, r)}</td>` : ''}</tr>`;
     }).join('')}</tbody></table></div>`;
 }
 
+const fullDate = (t) => (t ? new Date(t).toLocaleString('he-IL', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '');
+
+// Everything about one student: details Dalya can change, and every answer of every try.
 async function studentPage(uid) {
   const data = await loadAll();
   const a = analyze(data);
-  const u = data.users.find((x) => x.id === uid) || { name: data.subs.find((s) => s.uid === uid)?.name || 'תלמיד/ה', email: '' };
-  const mine = a.perTest.map((p) => ({ p, x: p.graded.find((x) => x.s.uid === uid), tries: triesOf(data.subs.find((s) => s.uid === uid && s.testId === p.t.id), p.t, p.key, data.grades) }));
+  marks.clear();
+  const u = [...data.users, ...data.removed].find((x) => x.id === uid) || { id: uid, name: data.subs.find((s) => s.uid === uid)?.name || 'תלמיד/ה', email: '' };
+  const subOf = (p) => data.subs.find((s) => s.uid === uid && s.testId === p.t.id);
+  const mine = a.perTest.map((p) => ({ p, sub: subOf(p), x: p.graded.find((x) => x.s.uid === uid), tries: triesOf(subOf(p), p.t, p.key, data.grades[subOf(p)?.id]) }));
   const pcts = mine.filter((m) => m.x?.s.submitted).map((m) => m.x.g.pct);
   const gotRight = mine.reduce((n, { x }) => n + (x ? x.g.rows.filter((r) => r.final).length : 0), 0);
   const answeredN = mine.reduce((n, { x }) => n + (x ? x.g.rows.filter((r) => answered(r.given)).length : 0), 0);
-  app.innerHTML = `<div class="page"><a href="#/t/students" class="back">→ כל התלמידים</a>
-    <div class="greet row"><div class="row-l"><span class="avatar lg">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : initials(u.name)}</span><div><h1>${bd(u.name)}</h1><p class="muted"><bdi dir="ltr">${h(u.email)}</bdi>${u.lastSeen ? ` · נכנס/ה לאחרונה ${when(u.lastSeen)}` : ''}</p></div></div></div>
+  const firstSeen = Math.min(...data.subs.filter((s) => s.uid === uid).flatMap((s) => [s.startedAt, ...(s.attempts || []).map((x) => millis(x.startedAt))]).filter(Boolean));
+  const fact = (label, value, extra = '') => `<div class="fact"><span class="fl">${label}</span><span class="fv">${value}</span>${extra}</div>`;
+  app.innerHTML = `<div class="page"><a href="#/" class="back">→ ראשי</a>
+    <div class="greet row"><div class="row-l"><span class="avatar lg">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : initials(u.name)}</span><div><h1>${bd(u.name)}</h1><p class="muted"><bdi dir="ltr">${h(u.email)}</bdi></p></div></div></div>
+    ${u.hidden ? '<div class="note row"><span><b>התלמיד/ה הוסר/ה מהרשימה.</b> התשובות נשמרו, אבל לא נספרות בלוח ובסטטיסטיקה.</span><button class="btn sm primary" id="unhide">החזרה לרשימה</button></div>' : ''}
+
+    <section class="card sect">
+      <div class="sect-h"><h2>פרטים</h2></div>
+      <div class="facts">
+        ${fact('שם מלא', `<b>${bd(u.name)}</b>`, '<button class="btn sm" id="rename">שינוי השם</button>')}
+        ${u.typedName && u.typedName !== u.name ? fact('השם שהתלמיד/ה כתב/ה', bd(u.typedName)) : ''}
+        ${u.googleName && u.googleName !== u.name ? fact('השם בחשבון <bdi dir="ltr">Google</bdi>', bd(u.googleName)) : ''}
+        ${fact('אימייל', u.email ? `<a href="mailto:${h(u.email)}"><bdi dir="ltr">${h(u.email)}</bdi></a>` : '–')}
+        ${fact('נכנס/ה לאתר לאחרונה', u.lastSeen ? `${fullDate(u.lastSeen)} <span class="muted">(${when(u.lastSeen)})</span>` : '–')}
+        ${Number.isFinite(firstSeen) ? fact('התחיל/ה מבחן ראשון', fullDate(firstSeen)) : ''}
+      </div>
+      <label class="note-l"><span>הערה שלך על התלמיד/ה <span class="muted">(רק מי שמנהל את האתר רואה אותה)</span></span>
+        <textarea id="note" rows="2" dir="auto" placeholder="למשל: צריכה חיזוק במילים של יחידה 2">${h(u.note || '')}</textarea></label>
+      <div class="row-l"><button class="btn sm" id="savenote">שמירת ההערה</button></div>
+    </section>
+
     <div class="kpis">
       <div class="kpi"><span>ממוצע</span><b><bdi dir="ltr">${pcts.length ? avgOf(pcts) + '%' : '–'}</bdi></b></div>
       <div class="kpi"><span>מבחנים שסיים/ה</span><b>${pcts.length}<small> מתוך ${a.perTest.length}</small></b></div>
       <div class="kpi"><span>תשובות נכונות</span><b>${gotRight}<small> מתוך ${answeredN}</small></b></div>
     </div>
-    ${mine.map(({ p, x, tries }, ti) => `<section class="card sect">
+
+    ${mine.map(({ p, sub, x, tries }, ti) => {
+      const open = Math.max(0, tries.findIndex((t) => t.counts));
+      return `<section class="card sect">
       <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span></h2>
-        ${!x ? '<span class="chip">לא התחיל/ה</span>' : x.s.submitted ? `<span class="score big ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total} · ${x.g.pct}%</bdi></span>` : '<span class="chip progress">באמצע המבחן</span>'}</div>
+        ${!x ? '<span class="chip">לא התחיל/ה</span>' : x.s.retrying ? `<span class="score big ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total} · ${x.g.pct}%</bdi></span>` : x.s.submitted ? `<span class="score big ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total} · ${x.g.pct}%</bdi></span>` : '<span class="chip progress">באמצע המבחן</span>'}</div>
       ${!tries.length ? '<p class="muted">עוד לא ענה/תה על אף שאלה במבחן הזה.</p>' : `
-        ${tries.length > 1 ? `<div class="try-tabs" role="tablist">${tries.map((tr, i) => `<button class="${i === tries.length - 1 ? 'on' : ''}" data-tt="${ti}" data-i="${i}">ניסיון ${i + 1} · ${tr.now ? 'באמצע' : `<bdi dir="ltr">${tr.g.score}/${tr.g.total}</bdi>`}${tr.at ? ` <small>${when(tr.at)}</small>` : ''}</button>`).join('')}</div>` : tries[0].at ? `<p class="muted small">הוגש ${when(tries[0].at)}</p>` : ''}
-        ${tries.map((tr, i) => `<div class="try" data-tp="${ti}" data-i="${i}" ${i === tries.length - 1 ? '' : 'hidden'}>${answersTable(tr.g)}</div>`).join('')}`}
-    </section>`).join('')}
+        ${tries.length > 1 ? `<p class="muted small">עשה/תה את המבחן ${tries.length} פעמים. הציון שנספר הוא של הניסיון האחרון שהסתיים. לחיצה על ניסיון מראה את התשובות שלו:</p>
+          <div class="try-tabs" role="tablist">${tries.map((tr, i) => `<button class="${i === open ? 'on' : ''}" data-tt="${ti}" data-i="${i}">ניסיון ${i + 1} · ${tr.now ? 'באמצע עכשיו' : `<bdi dir="ltr">${tr.g.score}/${tr.g.total}</bdi>`}${tr.at ? ` <small>${when(tr.at)}</small>` : ''}</button>`).join('')}</div>` : tries[0].at ? `<p class="muted small">הוגש ${when(tries[0].at)}</p>` : ''}
+        ${tries.map((tr, i) => `<div class="try" data-tp="${ti}" data-i="${i}" ${i === open ? '' : 'hidden'}>${answersTable(tr.g, tr.counts ? sub.id : null, p.t.id)}</div>`).join('')}
+        ${sub?.submitted ? `<div class="row-l sect-foot"><button class="btn sm" data-reopen="${h(sub.id)}">לתת ניסיון חוזר</button><span class="muted small">המבחן נפתח לתלמיד/ה מההתחלה. התשובות של עכשיו נשמרות.</span></div>` : ''}`}
+    </section>`;
+    }).join('')}
+    ${u.hidden || !u.email ? '' : '<p class="danger-zone"><button class="btn ghost sm danger" id="hide">הסרת התלמיד/ה מהרשימה</button> <span class="muted small">למשל מי שנכנס/ה בטעות. שום דבר לא נמחק, ואפשר להחזיר.</span></p>'}
   </div>`;
   $$('.try-tabs button').forEach((b) => b.addEventListener('click', () => {
     $$(`.try-tabs button[data-tt="${b.dataset.tt}"]`).forEach((x) => x.classList.toggle('on', x === b));
     $$(`.try[data-tp="${b.dataset.tt}"]`).forEach((x) => (x.hidden = x.dataset.i !== b.dataset.i));
   }));
+  bindMarks();
+  $$('[data-reopen]').forEach((b) => b.addEventListener('click', () => giveRetry(b.dataset.reopen)));
+  const save = async (patch, msg) => {
+    try { await S.setConfig('students', { [uid]: patch }); toast(msg); return true; }
+    catch (e) { toast('לא נשמר: ' + e.message, 'bad'); return false; }
+  };
+  $('#rename').addEventListener('click', async () => {
+    const v = await askText('שינוי השם', u.name, 'השם הזה יופיע בלוח, בטבלאות ובקובצי האקסל.');
+    if (!v || v === u.name) return;
+    if (await save({ name: v }, 'השם נשמר')) refresh();
+  });
+  $('#savenote').addEventListener('click', () => save({ note: $('#note').value.trim() }, 'ההערה נשמרה'));
+  $('#hide')?.addEventListener('click', async () => {
+    if (!(await modal(`<h2>להסיר את ${bd(u.name)} מהרשימה?</h2><p>התלמיד/ה לא יופיע/תופיע בלוח ובסטטיסטיקה. שום דבר לא נמחק, ואפשר להחזיר מתי שרוצים מהעמוד הראשי.</p>`, [{ label: 'ביטול', value: false }, { label: 'הסרה מהרשימה', value: true, cls: 'danger' }]))) return;
+    if (await save({ hidden: true }, 'הוסר/ה מהרשימה')) location.hash = '#/';
+  });
+  $('#unhide')?.addEventListener('click', async () => { if (await save({ hidden: false }, 'חזר/ה לרשימה')) refresh(); });
+}
+
+// ---------- every answer, in one table ----------
+const ansFilter = { student: '', test: '', show: 'all' };
+
+async function answersPage() {
+  const data = await loadAll();
+  const a = analyze(data);
+  marks.clear();
+  const all = [];
+  for (const p of a.perTest) for (const x of p.graded) x.g.rows.forEach((r, n) => { if (answered(r.given)) all.push({ p, x, r, n }); });
+  all.sort((x, y) => String(x.x.s.name).localeCompare(String(y.x.s.name), 'he') || a.perTest.indexOf(x.p) - a.perTest.indexOf(y.p) || x.n - y.n);
+  const people = [...new Map(all.map((o) => [o.x.s.uid, o.x.s.name])).entries()];
+  if (ansFilter.student && !people.some(([id]) => id === ansFilter.student)) ansFilter.student = '';
+  if (ansFilter.test && !a.perTest.some((p) => p.t.id === ansFilter.test)) ansFilter.test = '';
+  const rowsNow = () => all.filter((o) => (!ansFilter.student || o.x.s.uid === ansFilter.student) && (!ansFilter.test || o.p.t.id === ansFilter.test) && (ansFilter.show === 'all' || !o.r.final));
+
+  app.innerHTML = `<div class="page wide"><a href="#/" class="back">→ ראשי</a>
+    <div class="greet"><h1>כל התשובות</h1><p class="muted">כל תשובה שכל תלמיד/ה נתן/ה, שורה אחרי שורה. כאן מופיע הניסיון שנספר לציון. ניסיונות קודמים נמצאים בעמוד של כל תלמיד/ה.</p></div>
+    ${!all.length ? '<div class="card empty"><h3>עוד אין תשובות</h3><p class="muted">כשתלמידים יענו על מבחן, כל תשובה תופיע כאן.</p><a class="btn" href="#/">חזרה לראשי</a></div>' : `
+    <div class="card filters">
+      <label>איזה תלמיד/ה<select id="f-student"><option value="">כל התלמידים</option>${people.map(([id, n]) => `<option value="${h(id)}" ${id === ansFilter.student ? 'selected' : ''}>${h(n)}</option>`).join('')}</select></label>
+      <label>איזה מבחן<select id="f-test"><option value="">כל המבחנים</option>${a.perTest.map((p) => `<option value="${h(p.t.id)}" ${p.t.id === ansFilter.test ? 'selected' : ''}>${h(`${p.t.title} ${p.t.subtitle || ''}`.trim())}</option>`).join('')}</select></label>
+      <label>מה להראות<select id="f-show"><option value="all">את כל התשובות</option><option value="wrong" ${ansFilter.show === 'wrong' ? 'selected' : ''}>רק טעויות</option></select></label>
+      <button class="btn" id="a-csv">הורדה לאקסל</button>
+    </div>
+    <p class="muted" id="a-count"></p>
+    <div class="card table-wrap" id="a-table"></div>`}
+  </div>`;
+  if (!all.length) return;
+
+  const draw = () => {
+    const rows = rowsNow();
+    marks.clear();
+    $('#a-count').textContent = rows.length === all.length ? `${all.length} תשובות` : `מוצגות ${rows.length} תשובות מתוך ${all.length}`;
+    $('#a-table').innerHTML = !rows.length ? '<p class="empty-row">אין תשובות שמתאימות לבחירה הזאת.</p>' : `<table class="atable cards">
+      <thead><tr><th>תלמיד/ה</th><th>מבחן</th><th>#</th><th>השאלה</th><th>מה ענה/תה</th><th>התשובה הנכונה</th><th>סימון</th><th></th></tr></thead>
+      <tbody>${rows.map(({ p, x, r, n }) => `<tr class="${r.final ? 'right' : 'wrong'}">
+        <td class="who" data-l="תלמיד/ה"><a href="#/t/student/${encodeURIComponent(x.s.uid)}">${bd(x.s.name)}</a></td>
+        <td data-l="מבחן">${bd(p.t.title)}${x.s.submitted ? '' : ' <small class="chip progress">באמצע</small>'}</td>
+        <td class="num muted" data-l="שאלה">${n + 1}</td>
+        <td data-l="השאלה">${qPlain(r.q)}</td>
+        <td data-l="מה ענה/תה"><b>${answerText(r.q, r.given)}</b></td>
+        <td class="corr" data-l="התשובה הנכונה">${correctText(r.q, r.key)}</td>
+        <td class="mk" data-l="סימון">${markText(r)}</td>
+        <td class="act">${markBtn(x.s.id, p.t.id, r)}</td></tr>`).join('')}</tbody></table>`;
+    bindMarks();
+  };
+  draw();
+  for (const [sel, k] of [['#f-student', 'student'], ['#f-test', 'test'], ['#f-show', 'show']]) $(sel).addEventListener('change', (e) => { ansFilter[k] = e.target.value; draw(); });
+  $('#a-csv').addEventListener('click', () => {
+    const head = ['תלמיד/ה', 'אימייל', 'מבחן', 'שאלה', 'השאלה', 'מה ענה/תה', 'התשובה הנכונה', 'סימון'];
+    const rows = rowsNow().map(({ p, x, r, n }) => [x.s.name, x.s.email, `${p.t.title} ${p.t.subtitle || ''}`.trim(), n + 1, clean(r.q.prompt), answerPlain(r.q, r.given), correctPlain(r.q, r.key), r.final ? 'נכון' : 'טעות']);
+    download(`כל התשובות ${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
+  });
 }
 
 async function statsPage() {
@@ -829,16 +1068,17 @@ async function statsPage() {
     <section class="card sect"><div class="sect-h"><h2>מילים לחזרה</h2><span class="muted">המילים שהכי פחות הצליחו בהן, מכל המבחנים</span></div>
       ${hardWords.length ? barList(hardWords.map((q) => ({ label: bd(q.word), pct: q.pct, tone: tone(q.pct), note: `${q.right}/${q.n}` }))) : '<p class="muted">יופיע אחרי שתלמידים יענו.</p>'}</section>
     ${a.perTest.map((p) => `<section class="card sect">
-      <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span></h2><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">לטבלת התלמידים ←</a></div>
+      <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span></h2><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">לכל הפרטים של המבחן ←</a></div>
       <p class="muted">${p.done.length}${users.length ? ` מתוך ${users.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b> · חציון <bdi dir="ltr">${p.median}%</bdi>` : ''}${p.t.published ? '' : ' · <span class="chip new">מוסתר מהתלמידים</span>'}</p>
-      ${p.qs.some((q) => q.n) ? `<div class="table-wrap"><table class="atable classq">
+      ${p.qs.some((q) => q.n) ? `<div class="table-wrap"><table class="atable classq cards">
         <thead><tr><th>#</th><th>השאלה</th><th>התשובה הנכונה</th><th>כמה צדקו</th><th>מי טעה</th></tr></thead>
         <tbody>${p.qs.map((q) => {
           const wrong = q.rows.filter((x) => !x.r.final).map((x) => x.s.name);
-          return `<tr><td class="muted">${q.i + 1}</td><td>${q.q.type === 'mc' ? bd(clean(q.q.prompt)) : `<bdi dir="rtl" lang="he">${h(clean(q.q.prompt).replace(BLANK, '____'))}</bdi>`}</td><td>${correctText(q.q, q.key)}</td>
-          <td class="qbar"><span class="bt"><i class="${tone(q.pct)}" style="width:${q.pct ?? 0}%"></i></span><b><bdi dir="ltr">${q.pct == null ? '–' : q.pct + '%'}</bdi></b> <small class="muted">${q.right}/${q.n}</small></td>
-          <td class="who-wrong">${wrong.length ? wrong.map((n) => `<span class="tag w">${bd(n)}</span>`).join('') : '<span class="muted small">אף אחד</span>'}</td></tr>`;
-        }).join('')}</tbody></table></div>` : '<p class="muted">עוד אף אחד לא ענה על המבחן הזה.</p>'}
+          return `<tr><td class="num muted" data-l="שאלה">${q.i + 1}</td><td data-l="השאלה">${qPlain(q.q)}</td><td data-l="התשובה הנכונה">${correctText(q.q, q.key)}</td>
+          <td class="qbar" data-l="כמה צדקו"><span class="bt"><i class="${tone(q.pct)}" style="width:${q.pct ?? 0}%"></i></span><b><bdi dir="ltr">${q.pct == null ? '–' : q.pct + '%'}</bdi></b> <small class="muted">${q.right}/${q.n}</small></td>
+          <td class="who-wrong" data-l="מי טעה">${wrong.length ? wrong.map((n) => `<span class="tag w">${bd(n)}</span>`).join('') : '<span class="muted small">אף אחד</span>'}</td></tr>`;
+        }).join('')}</tbody></table></div>
+        ${p.scores.length > 1 ? `<h3 class="sub-h">איך הציונים מתפזרים</h3><div class="spread-box">${spread(p.scores)}</div><p class="muted small center-t">כל עמודה = טווח ציונים (באחוזים). המספר מעליה = כמה תלמידים.</p>` : ''}` : '<p class="muted">עוד אף אחד לא ענה על המבחן הזה.</p>'}
     </section>`).join('')}
   </div>`;
 }
@@ -869,7 +1109,7 @@ async function editor(id) {
   const draw = () => {
     app.innerHTML = `
       <div class="page narrow editor">
-        <a href="${isNew ? '#/' : `#/t/board/${encodeURIComponent(test.id)}`}" class="back">→ ${isNew ? 'לוח בקרה' : 'תוצאות'}</a>
+        <a href="${isNew ? '#/' : `#/t/board/${encodeURIComponent(test.id)}`}" class="back">→ ${isNew ? 'ראשי' : 'חזרה למבחן, בלי לשמור'}</a>
         <div class="greet row"><h1>${isNew ? (test._imported ? 'בדיקת המבחן המיובא' : 'מבחן חדש') : 'עריכת מבחן'}</h1>
           <div class="actions"><button class="btn primary" id="save">שמירה</button></div></div>
         ${test._imported ? `<div class="note">יובא מ-<bdi dir="ltr">Google Forms</bdi>. ${test._missing ? `<b>${test._missing === 1 ? 'לשאלה אחת' : `ל-${test._missing} שאלות`} אין עדיין תשובה נכונה</b> (מסומנות בכתום). הגדירו ושמרו.` : 'כל התשובות הנכונות עברו.'} כדאי להוסיף הסבר קצר לכל שאלה: התלמידים רואים אותו מיד אחרי שהם עונים.</div>` : ''}
@@ -899,7 +1139,10 @@ async function editor(id) {
           </div>`;
         }).join('')}</div>
         <div class="add-row"><button class="btn" data-add="mc">+ בחירה מרובה</button><button class="btn" data-add="fill">+ השלמת מילה</button></div>
-        ${!isNew ? '<p class="danger-zone"><button class="btn ghost xs danger" id="archive">הסרת המבחן</button> <span class="muted small">מסתיר אותו מכולם. התוצאות נשמרות.</span></p>' : ''}
+        <div class="save-row"><button class="btn primary big" id="save2">שמירה</button><span class="muted small">שום שינוי לא נשמר עד שלוחצים שמירה.</span></div>
+        ${!isNew ? `<div class="danger-zone">
+          <p><button class="btn sm" id="dup">שכפול המבחן</button> <span class="muted small">יוצר עותק מוסתר של המבחן. אפשר לשנות אותו בלי לגעת במקורי.</span></p>
+          <p><button class="btn ghost sm danger" id="archive">הסרת המבחן</button> <span class="muted small">מסתיר אותו מכולם. התוצאות נשמרות, ואפשר להחזיר אותו מהעמוד הראשי.</span></p></div>` : ''}
       </div>`;
     bind();
   };
@@ -959,6 +1202,17 @@ async function editor(id) {
       if (!(await modal('<h2>להסיר את המבחן?</h2><p>התלמידים לא יראו אותו יותר. כל התוצאות נשמרות ואפשר להחזיר אותו.</p>', [{ label: 'ביטול', value: false }, { label: 'הסרה', value: true, cls: 'danger' }]))) return;
       await S.deleteTest(test.id); toast('המבחן הוסר'); location.hash = '#/';
     });
+    $('#dup')?.addEventListener('click', async () => {
+      sync();
+      let slug = `${test.id}-copy`, n = 2;
+      while (tests.some((t) => t.id === slug)) slug = `${test.id}-copy-${n++}`;
+      const { _imported, _missing, ...rest } = test;
+      const copy = { ...structuredClone(rest), id: slug, title: `${test.title} (עותק)`, published: false, archived: false, order: Math.max(0, ...tests.map((t) => t.order || 0)) + 1, createdAt: Date.now() };
+      $('#dup').disabled = true;
+      try { await S.saveTest(copy, structuredClone(key)); toast('נוצר עותק. עכשיו עורכים את העותק.'); location.hash = `#/t/edit/${encodeURIComponent(slug)}`; }
+      catch (e) { toast('השכפול נכשל: ' + e.message, 'bad'); $('#dup').disabled = false; }
+    });
+    $('#save2').addEventListener('click', () => $('#save').click());
     $('#save').addEventListener('click', async () => {
       sync();
       if (!test.title) return toast('חסר שם למבחן', 'bad');
@@ -1064,9 +1318,9 @@ async function settingsPage() {
         <div class="row-l"><button class="btn" id="bjson">הורדת גיבוי מלא</button><button class="btn" id="bcsv">הורדת כל התוצאות (אקסל)</button></div>
       </div>
       <div class="card form">
-        <h3>מי רואה את לוח הבקרה</h3>
-        <p class="muted small">רק החשבון הזה רואה את לוח הבקרה ואת כל התשובות. כל מי שנכנס עם חשבון אחר הוא תלמיד.</p>
-        <div class="list">${OWNERS.map((e) => `<div class="li"><bdi class="grow" dir="ltr">${h(e)}</bdi><span class="chip soft">מורה</span></div>`).join('')}</div>
+        <h3>מי רואה את לוח הניהול</h3>
+        <p class="muted small">רק שני החשבונות האלה רואים את לוח הניהול ואת התשובות של כולם. כל מי שנכנס/ת עם חשבון אחר הוא תלמיד/ה, ורואה רק את המבחנים ואת התשובות של עצמו/ה.</p>
+        <div class="list">${OWNERS.map((e) => `<div class="li"><bdi class="grow" dir="ltr">${h(e)}</bdi><span class="chip soft">${ADMIN_ROLES[e] || 'ניהול'}</span></div>`).join('')}</div>
       </div>
     </div>`;
   $('#copy').addEventListener('click', () => { navigator.clipboard.writeText($('#link').value); toast('הקישור הועתק'); });
@@ -1079,7 +1333,7 @@ async function settingsPage() {
     const head = ['מבחן', 'תלמיד/ה', 'אימייל', 'מצב', 'הושלם', 'ציון', 'מתוך', 'אחוז'];
     const rows = subs.map((s) => {
       const t = tests.find((x) => x.id === s.testId);
-      const g = t ? gradeSubmission(t, keys[t.id], s, grades[s.id]?.overrides) : { score: '', total: '', pct: '' };
+      const g = t ? gradeOf(t, keys[t.id], s, grades[s.id]) : { score: '', total: '', pct: '' };
       return [t ? `${t.title} ${t.subtitle || ''}`.trim() : s.testId, s.name, s.email, s.submitted ? 'הושלם' : 'בתהליך', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, g.pct];
     });
     download(`ulpan-results-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');

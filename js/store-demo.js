@@ -10,9 +10,9 @@ let me;
 function persist() { localStorage.setItem(K, JSON.stringify(S)); }
 async function load() {
   try { S = JSON.parse(localStorage.getItem(K)); } catch {}
-  if (S) return;
+  if (S) { S.config ||= {}; return; }
   const seed = await fetch('demo/tests.json').then((r) => r.json());
-  S = { tests: {}, keys: seed.keys, subs: {}, grades: {}, users: {}, teachers: [] };
+  S = { tests: {}, keys: seed.keys, subs: {}, grades: {}, users: {}, teachers: [], config: {} };
   seed.tests.forEach((t) => (S.tests[t.id] = t));
   persist();
 }
@@ -26,7 +26,7 @@ export async function onUser(cb) {
   if (!email) return cb(null);
   const teacher = OWNERS.includes(email);
   const uid = teacher ? 'teacher' : 'u_' + email;
-  const name = teacher ? 'Dalya Weisbrod' : email.split('@')[0];
+  const name = teacher ? (email === OWNERS[0] ? 'Dalya Weisbrod' : 'Ariel') : email.split('@')[0];
   const fullName = S.users[uid]?.fullName || '';
   me = { uid, email, name: fullName || name, fullName, photo: '', teacher };
   if (!teacher) { S.users[uid] = { ...S.users[uid], email, name, photo: '', lastSeen: Date.now() }; persist(); }
@@ -65,9 +65,16 @@ export async function submit(testId, answers) { Object.assign(S.subs[`${me.uid}_
 export async function getMyGrade(t) { return clone(S.grades[`${me.uid}__${t}`] || null); }
 export async function listSubmissions(testId) { return Object.entries(S.subs).filter(([, s]) => !testId || s.testId === testId).map(([id, s]) => ({ id, ...clone(s) })); }
 export async function listGrades(testId) { const o = {}; for (const [id, g] of Object.entries(S.grades)) if (!testId || g.testId === testId) o[id] = clone(g); return o; }
-export async function setOverride(subId, testId, qid, v) {
+export async function setOverride(subId, testId, qid, v, given) {
   const g = (S.grades[subId] ||= { testId, overrides: {} });
-  if (v === null) delete g.overrides[qid]; else g.overrides[qid] = v;
+  g.given ||= {};
+  if (v === null) { delete g.overrides[qid]; delete g.given[qid]; } else { g.overrides[qid] = v; g.given[qid] = given ?? null; }
+  persist();
+}
+export async function getConfig(id) { return clone(S.config[id] || {}); }
+export async function setConfig(id, patch) {
+  const c = (S.config[id] ||= {});
+  for (const [k, v] of Object.entries(patch)) c[k] = v && typeof v === 'object' ? { ...c[k], ...v } : v;
   persist();
 }
 export async function reopen(subId) {

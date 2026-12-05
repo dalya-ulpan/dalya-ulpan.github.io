@@ -122,10 +122,19 @@ export async function listGrades(testId) {
   (await getDocs(q)).docs.forEach((d) => (out[d.id] = d.data()));
   return out;
 }
-export async function setOverride(subId, testId, qid, value) {
+// The teacher's own mark on one answer. given = the answer it was given for, so it never sticks to a later, different answer.
+export async function setOverride(subId, testId, qid, value, given) {
   const ref = doc(db, 'grades', subId);
-  if (value === null) await setDoc(ref, { testId, overrides: { [qid]: deleteField() } }, { merge: true });
-  else await setDoc(ref, { testId, overrides: { [qid]: value }, by: me.email }, { merge: true });
+  if (value === null) await setDoc(ref, { testId, overrides: { [qid]: deleteField() }, given: { [qid]: deleteField() } }, { merge: true });
+  else await setDoc(ref, { testId, overrides: { [qid]: value }, given: { [qid]: given ?? null }, by: me.email }, { merge: true });
+}
+// Teacher-only records (config/students: the teacher's own name fixes, notes, and who is removed from the list).
+export async function getConfig(id) {
+  const s = await getDoc(doc(db, 'config', id));
+  return s.exists() ? s.data() : {};
+}
+export async function setConfig(id, patch) {
+  await setDoc(doc(db, 'config', id), patch, { merge: true });
 }
 // A retry: the old answers move into the attempts history, never deleted.
 export async function reopen(subId) {
