@@ -1372,7 +1372,7 @@ function helpPage() {
   const examples = ['איך מוסיפים מבחן חדש?', 'איך אני רואה מה כל תלמיד ענה?', 'תכין לי מבחן חדש מהמילים האלה: ', 'הייתי רוצה לשנות באתר את הדבר הבא: '];
   app.innerHTML = `<div class="page narrow chat-page">
     <a href="#/" class="back">→ ראשי</a>
-    <div class="greet"><h1>לדבר עם העוזר של האתר</h1><p class="en muted" dir="ltr" lang="en">Talk to the site assistant</p>
+    <div class="greet"><h1>לדבר עם העוזר</h1><p class="en muted" dir="ltr" lang="en">Talk to the site assistant</p>
       <p class="muted">כאן כותבים כל שאלה או בקשה על האתר, בעברית או באנגלית: איך עושים משהו, מה לא ברור, או מה היית רוצה שיהיה אחרת. העוזר עונה כאן, בדרך כלל תוך דקה או שתיים, בכל שעה. הוא יכול גם להכין מבחן חדש, וגם לשנות דברים באתר עצמו.</p></div>
     <div class="card chat">
       <div id="chat-list" class="chat-list" aria-live="polite"><p class="muted center-t">טוען את השיחה…</p></div>
