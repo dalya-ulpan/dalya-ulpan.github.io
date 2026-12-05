@@ -121,7 +121,7 @@ function header() {
   const teacher = ME?.teacher && !studentView;
   const r = location.hash;
   const nav = teacher
-    ? [['#/', 'ראשי', 'Home'], ['#/t/answers', 'כל התשובות', 'All Answers'], ['#/t/stats', 'סטטיסטיקה', 'Statistics'], ['#/t/settings', 'הגדרות', 'Settings']]
+    ? [['#/', 'ראשי', 'Home'], ['#/t/answers', 'כל התשובות', 'All Answers'], ['#/t/stats', 'סטטיסטיקה', 'Statistics'], ['#/t/settings', 'הגדרות', 'Settings'], ['#/t/help', '💬 עזרה', 'Help']]
     : [['#/', 'המבחנים שלי', 'My Tests']];
   // Every button on the top bar says what it is in Hebrew and, right under it, in English.
   const two = (he, en) => `<span class="he">${he}</span><small dir="ltr" lang="en">${en}</small>`;
@@ -185,7 +185,9 @@ function signInPage() {
 
 // ---------- router ----------
 // keep = draw the same page again after a change, in place (no jump to the top, no loading dots).
+let stopChat = null; // the live chat listener, while the help page is open
 async function route(keep = false) {
+  stopChat?.(); stopChat = null;
   if (!ME) return signInPage();
   header();
   const parts = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
@@ -204,6 +206,7 @@ async function route(keep = false) {
       if (parts[1] === 'edit') return await editor(parts[2]);
       if (parts[1] === 'import') return await importPage();
       if (parts[1] === 'settings') return await settingsPage();
+      if (parts[1] === 'help') return helpPage();
     }
     return teacher ? await dashboard() : await studentHome();
   } catch (e) {
@@ -657,6 +660,11 @@ async function dashboard() {
   app.innerHTML = `
     <div class="page">
       <div class="greet"><h1>שלום, ${bd(first(ME.name))}</h1><p class="muted">כל מה שיש באתר נמצא כאן: המבחנים, התלמידים וכל התשובות. כל דבר אפשר לפתוח, לראות ולשנות.</p></div>
+      <a class="card help-door" href="#/t/help">
+        <span class="hd-ic">💬</span>
+        <span class="hd-t"><b>יש שאלה? רוצה לשנות משהו באתר? כותבים לעוזר, והוא עונה ומטפל.</b><small dir="ltr" lang="en">A question, or something you want changed? Write to the assistant.</small></span>
+        <span class="go">לדבר עם העוזר ←</span>
+      </a>
       <div class="kpis">
         <div class="kpi"><span>תלמידים</span><b>${users.length}</b></div>
         <div class="kpi"><span>מבחנים שהתלמידים רואים</span><b>${shown}<small> מתוך ${a.perTest.length}</small></b></div>
@@ -1123,8 +1131,9 @@ async function editor(id) {
     app.innerHTML = `
       <div class="page narrow editor">
         <a href="${isNew ? '#/' : `#/t/board/${encodeURIComponent(test.id)}`}" class="back">→ ${isNew ? 'ראשי' : 'חזרה למבחן, בלי לשמור'}</a>
-        <div class="greet row"><h1>${isNew ? (test._imported ? 'בדיקת המבחן המיובא' : 'מבחן חדש') : 'עריכת מבחן'}</h1>
+        <div class="greet row"><h1>${isNew ? (test._assistant ? 'המבחן שהעוזר הכין' : test._imported ? 'בדיקת המבחן המיובא' : 'מבחן חדש') : 'עריכת מבחן'}</h1>
           <div class="actions"><button class="btn primary" id="save">שמירה</button></div></div>
+        ${test._assistant ? `<div class="note"><b>העוזר הכין את המבחן הזה.</b> הוא עוד לא נשמר: עוברים עליו, מתקנים מה שצריך, ולוחצים שמירה. הוא יישמר מוסתר, עד שמדליקים את המתג שלו.${test._missing ? ` <b>${test._missing === 1 ? 'לשאלה אחת' : `ל-${test._missing} שאלות`} אין עדיין תשובה נכונה</b> (מסומנות בכתום).` : ''}</div>` : ''}
         ${test._imported ? `<div class="note">יובא מ-<bdi dir="ltr">Google Forms</bdi>. ${test._missing ? `<b>${test._missing === 1 ? 'לשאלה אחת' : `ל-${test._missing} שאלות`} אין עדיין תשובה נכונה</b> (מסומנות בכתום). הגדירו ושמרו.` : 'כל התשובות הנכונות עברו.'} כדאי להוסיף הסבר קצר לכל שאלה: התלמידים רואים אותו מיד אחרי שהם עונים.</div>` : ''}
         <div class="card form">
           <label>שם המבחן<input id="t-title" dir="auto" value="${h(test.title)}" placeholder="Mini Assessment 4"></label>
@@ -1219,7 +1228,7 @@ async function editor(id) {
       sync();
       let slug = `${test.id}-copy`, n = 2;
       while (tests.some((t) => t.id === slug)) slug = `${test.id}-copy-${n++}`;
-      const { _imported, _missing, ...rest } = test;
+      const { _imported, _missing, _assistant, ...rest } = test;
       const copy = { ...structuredClone(rest), id: slug, title: `${test.title} (עותק)`, published: false, archived: false, order: Math.max(0, ...tests.map((t) => t.order || 0)) + 1, createdAt: Date.now() };
       $('#dup').disabled = true;
       try { await S.saveTest(copy, structuredClone(key)); toast('נוצר עותק. עכשיו עורכים את העותק.'); location.hash = `#/t/edit/${encodeURIComponent(slug)}`; }
@@ -1242,7 +1251,7 @@ async function editor(id) {
         test.order = Math.max(0, ...tests.map((t) => t.order || 0)) + 1;
         test.createdAt = Date.now();
       }
-      const { _imported, _missing, ...out } = test;
+      const { _imported, _missing, _assistant, ...out } = test;
       for (const k of Object.keys(key.answers)) if (!test.questions.some((q) => q.id === k)) delete key.answers[k];
       $('#save').disabled = true;
       try { await S.saveTest(out, key); toast('נשמר'); location.hash = `#/t/board/${encodeURIComponent(test.id)}`; }
@@ -1316,6 +1325,107 @@ async function importPage() {
       b.disabled = false;
       b.textContent = 'ייבוא';
     }
+  });
+}
+
+// ---------- chat with the site assistant ----------
+// The assistant writes plain text. Show it safely: each line on its own, **bold** kept.
+const rich = (t) => String(t || '').split('\n').map((l) => (l.trim() ? `<p dir="auto">${h(l).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')}</p>` : '<p class="gap-p"></p>')).join('');
+
+// A test the assistant prepared travels inside its message. Turn it into the shape the editor works with.
+function draftToImport(raw) {
+  const d = JSON.parse(raw);
+  const answers = {};
+  let missing = 0;
+  const questions = (d.test?.questions || []).map((q) => {
+    const id = 'q' + uid8();
+    const k = d.key?.answers?.[q.id] || {};
+    const type = q.type === 'fill' ? 'fill' : 'mc';
+    if (type === 'mc') {
+      const options = (q.options || []).map(String);
+      const correct = Number.isInteger(k.correct) && k.correct >= 0 && k.correct < options.length ? k.correct : null;
+      if (correct == null) missing++;
+      answers[id] = { correct, explain: String(k.explain || ''), explainEn: String(k.explainEn || '') };
+      return { id, type, prompt: String(q.prompt || ''), options };
+    }
+    const accept = (k.accept || []).map(String).filter(Boolean);
+    if (!accept.length) missing++;
+    answers[id] = { accept, explain: String(k.explain || ''), explainEn: String(k.explainEn || '') };
+    return { id, type, prompt: String(q.prompt || '') };
+  });
+  if (!questions.length) throw new Error('אין שאלות במבחן שהעוזר הכין.');
+  return {
+    test: { id: '', title: String(d.test.title || ''), subtitle: String(d.test.subtitle || ''), instructions: String(d.test.instructions || ''), instructionsEn: String(d.test.instructionsEn || ''), published: false, questions, _assistant: true, _missing: missing },
+    key: { answers },
+  };
+}
+
+// Loads the site again with its newest files (after the assistant changed something, the device may still hold the old ones).
+async function freshReload(btn) {
+  if (btn) { btn.disabled = true; btn.textContent = 'טוען…'; }
+  const mine = performance.getEntriesByType('resource').map((r) => r.name).filter((u) => u.startsWith(location.origin));
+  await Promise.allSettled([...new Set([location.pathname, ...mine])].map((u) => fetch(u, { cache: 'reload' })));
+  location.reload();
+}
+
+function helpPage() {
+  const examples = ['איך מוסיפים מבחן חדש?', 'איך אני רואה מה כל תלמיד ענה?', 'תכין לי מבחן חדש מהמילים האלה: ', 'הייתי רוצה לשנות באתר את הדבר הבא: '];
+  app.innerHTML = `<div class="page narrow chat-page">
+    <a href="#/" class="back">→ ראשי</a>
+    <div class="greet"><h1>לדבר עם העוזר</h1><p class="en muted" dir="ltr" lang="en">Talk to the site assistant</p>
+      <p class="muted">כאן כותבים כל שאלה או בקשה על האתר, בעברית או באנגלית: איך עושים משהו, מה לא ברור, או מה היית רוצה שיהיה אחרת. העוזר עונה כאן, בדרך כלל תוך דקה או שתיים, בכל שעה. הוא יכול גם להכין מבחן חדש, וגם לשנות דברים באתר עצמו.</p></div>
+    <div class="card chat">
+      <div id="chat-list" class="chat-list" aria-live="polite"><p class="muted center-t">טוען את השיחה…</p></div>
+      <div id="chat-busy" class="chat-busy" hidden></div>
+      <form id="chat-form" class="chat-form">
+        <label for="chat-text">ההודעה שלך <span class="muted" dir="ltr" lang="en">· Your message</span></label>
+        <textarea id="chat-text" rows="3" dir="auto" maxlength="5000" placeholder="כותבים כאן…"></textarea>
+        <div class="row-l"><button class="btn primary big" id="chat-send">שליחה · Send</button><span class="muted small" id="chat-hint"></span></div>
+      </form>
+      <div class="chat-ex"><span class="muted small">אפשר להתחיל מאחת מאלה:</span>${examples.map((e) => `<button type="button" class="tag plain" data-ex="${h(e)}">${h(e.trim().replace(/:$/, '…'))}</button>`).join('')}</div>
+    </div>
+    <p class="muted small">השיחה נשמרת כאן, ואפשר לחזור אליה מתי שרוצים. רק ${OWNERS.length === 2 ? 'דליה ואריאל רואים' : 'מנהלי האתר רואים'} אותה. כשהעוזר משנה משהו באתר, הוא בודק קודם שהכול עובד, ואריאל מקבל על זה הודעה.</p>
+  </div>`;
+  const list = $('#chat-list'), busy = $('#chat-busy'), box = $('#chat-text');
+  let msgs = [];
+  const draw = (all, err) => {
+    if (err || !all) { list.innerHTML = `<p class="muted center-t">השיחה לא נטענה. ${h(err?.message || '')}</p>`; return; }
+    msgs = all;
+    list.innerHTML = all.length ? all.map((m) => `<div class="msg ${m.from === 'assistant' ? 'bot' : 'me'}">
+        <div class="msg-who">${m.from === 'assistant' ? '🤖 העוזר' : bd(first(m.name || m.by))} <small>${when(m.at)}</small></div>
+        <div class="msg-text">${rich(m.text)}</div>
+        ${m.draft ? `<button class="btn primary sm" data-draft="${h(m.id)}">לפתוח את המבחן שהעוזר הכין, לבדוק ולשמור ←</button>` : ''}
+        ${m.published ? '<div class="msg-note">✓ השינוי כבר באתר. כדי לראות אותו צריך לטעון את האתר מחדש. <button type="button" class="btn xs" data-reload>לטעון מחדש עכשיו</button></div>' : ''}
+      </div>`).join('') : '<p class="muted center-t">עוד אין הודעות. כותבים למטה, והעוזר עונה כאן.</p>';
+    // Still waiting for an answer to the last thing an admin wrote?
+    const last = all.at(-1);
+    const waiting = last && last.from !== 'assistant' && (last.status === 'new' || last.status === 'working');
+    busy.hidden = !waiting;
+    if (waiting) {
+      const late = last.status === 'new' && Date.now() - (last.at || Date.now()) > 150000;
+      busy.innerHTML = late ? 'העוזר עוד לא התפנה. ההודעה שמורה, והוא יענה כאן ברגע שיוכל. אפשר לסגור את העמוד ולחזור אחר כך.'
+        : `<span class="dots3"><i></i><i></i><i></i></span> ${last.status === 'working' ? 'העוזר עובד על זה. זה יכול לקחת דקה או שתיים, ואם הוא משנה משהו באתר, קצת יותר.' : 'ההודעה נשלחה. העוזר קורא אותה…'} אפשר להישאר כאן או לחזור אחר כך: התשובה תחכה.`;
+    }
+    list.scrollTop = list.scrollHeight;
+  };
+  stopChat = S.watchChat(draw);
+  list.addEventListener('click', (e) => {
+    if (e.target.closest('[data-reload]')) return freshReload(e.target.closest('[data-reload]'));
+    const b = e.target.closest('[data-draft]');
+    if (!b) return;
+    try { pendingImport = draftToImport(msgs.find((m) => m.id === b.dataset.draft).draft); location.hash = '#/t/edit/new'; }
+    catch (err) { toast('המבחן לא נפתח: ' + err.message, 'bad'); }
+  });
+  $$('[data-ex]').forEach((b) => b.addEventListener('click', () => { box.value = b.dataset.ex; box.focus(); box.setSelectionRange(box.value.length, box.value.length); }));
+  $('#chat-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const text = box.value.trim();
+    if (!text) { box.classList.add('shake'); setTimeout(() => box.classList.remove('shake'), 500); return; }
+    const btn = $('#chat-send');
+    btn.disabled = true;
+    try { await S.sendChat(text); box.value = ''; }
+    catch (err) { toast('ההודעה לא נשלחה: ' + err.message, 'bad'); }
+    btn.disabled = false;
   });
 }
 

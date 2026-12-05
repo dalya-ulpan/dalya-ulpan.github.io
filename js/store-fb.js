@@ -7,6 +7,7 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, getDocs, setDoc,
   updateDoc, collection, query, where, serverTimestamp, writeBatch, deleteField, arrayUnion,
+  onSnapshot, orderBy, limit, addDoc,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig, OWNERS } from './config.js';
 
@@ -22,7 +23,7 @@ const sid = (uid, testId) => `${uid}__${testId}`;
 const data = (snap) => ({ id: snap.id, ...snap.data() });
 const ts = (v) => (v?.toMillis ? v.toMillis() : v || null);
 const fixTimes = (o) => {
-  for (const k of ['startedAt', 'updatedAt', 'submittedAt', 'lastSeen', 'createdAt']) if (o[k]) o[k] = ts(o[k]);
+  for (const k of ['startedAt', 'updatedAt', 'submittedAt', 'lastSeen', 'createdAt', 'at', 'statusAt']) if (o[k]) o[k] = ts(o[k]);
   return o;
 };
 
@@ -153,6 +154,18 @@ export async function exportAll() {
   for (const c of ['tests', 'keys', 'submissions', 'grades', 'users', 'config'])
     out[c] = (await getDocs(collection(db, c))).docs.map((d) => ({ id: d.id, ...JSON.parse(JSON.stringify(d.data())) }));
   return out;
+}
+
+// ---- chat with the site assistant (admins only; the assistant runs on Ariel's server and answers here) ----
+// Calls cb with the latest messages, oldest first, now and on every change. Returns a function that stops it.
+export function watchChat(cb) {
+  const q = query(collection(db, 'support'), orderBy('at', 'desc'), limit(150));
+  return onSnapshot(q,
+    (snap) => cb(snap.docs.map((d) => fixTimes({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) })).reverse()),
+    (e) => cb(null, e));
+}
+export async function sendChat(text) {
+  await addDoc(collection(db, 'support'), { from: 'admin', by: me.email, name: me.name, text, status: 'new', at: serverTimestamp() });
 }
 
 // ---- Google Forms import (teacher grants read-only Forms access once) ----

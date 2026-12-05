@@ -85,4 +85,16 @@ export async function reopen(subId) {
 }
 export async function listUsers() { return Object.entries(S.users).map(([id, u]) => ({ id, ...u })); }
 export async function exportAll() { return { exportedAt: new Date().toISOString(), ...clone(S) }; }
+// The preview has no assistant behind it: it only shows how the chat page looks and behaves.
+let chatCb = null;
+export function watchChat(cb) { chatCb = cb; S.chat ||= []; setTimeout(() => chatCb?.(clone(S.chat)), 50); return () => { chatCb = null; }; }
+export async function sendChat(text) {
+  (S.chat ||= []).push({ id: 'm' + Date.now(), from: 'admin', by: me.email, name: me.name, text, status: 'working', at: Date.now() });
+  persist(); chatCb?.(clone(S.chat));
+  setTimeout(() => {
+    S.chat.at(-1).status = 'done';
+    S.chat.push({ id: 'a' + Date.now(), from: 'assistant', by: 'assistant', text: 'בתצוגה המקדימה העוזר לא מחובר. באתר האמיתי התשובה מגיעה לכאן תוך דקה או שתיים.', at: Date.now() });
+    persist(); chatCb?.(clone(S.chat));
+  }, 1500);
+}
 export async function fetchGoogleForm() { throw new Error('Google Forms import works on the live site only.'); }
