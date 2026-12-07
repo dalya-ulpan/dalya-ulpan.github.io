@@ -638,3 +638,21 @@ nav a:only-child { flex: 0 0 auto; }
   .chat-form .btn { width: 100%; }
 }
 @media (max-width: 420px) { nav a { padding: 6px 4px; } }
+
+/* ---- two levels of tests (regular and easier) ---- */
+.chip.lvl { background: #efe3f3; color: #6b3d7c; vertical-align: middle; font-family: var(--he); }
+.lvl-h { display: flex; align-items: baseline; gap: 4px 10px; flex-wrap: wrap; font-size: 17px; margin: 18px 0 4px; padding: 8px 12px; border-radius: 12px; background: var(--paper); border-inline-start: 5px solid var(--sage); }
+.lvl-h.easy { border-inline-start-color: var(--plum); }
+.lvl-h small { font-size: 13px; color: var(--ink-2); font-weight: 400; }
+.lvl-h .lvl-n { margin-inline-start: auto; font-size: 14px; font-weight: 400; }
+.lvl-list { margin: 10px 0 14px; }
+.lvl-list .rline { border-top: 1px solid var(--line); padding: 8px 0; }
+.lvl-list .rline:first-child { border-top: 0; }
+.lvl-who { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; min-width: 0; overflow-wrap: anywhere; }
+.lvl-who a { color: inherit; }
+.lvl-add { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 14px; background: var(--paper); border-radius: 14px; }
+.sv-lvl { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 14px; }
+.sv-lvl .btn.on { background: #6b3d7c; color: #fff; border-color: #6b3d7c; }
+.q-en { margin: -8px 0 12px; }
+.q-en-fb { background: var(--paper); margin: 0 0 14px; }
+.add-row { flex-wrap: wrap; }

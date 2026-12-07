@@ -1,5 +1,6 @@
 // Local preview data layer (no Firebase). Everything lives in this browser's localStorage.
 import { OWNERS } from './config.js';
+import { levelKey } from './grade.js';
 
 const K = 'ulpan.demo.v2';
 const params = new URLSearchParams(location.search);
@@ -10,9 +11,9 @@ let me;
 function persist() { localStorage.setItem(K, JSON.stringify(S)); }
 async function load() {
   try { S = JSON.parse(localStorage.getItem(K)); } catch {}
-  if (S) { S.config ||= {}; return; }
+  if (S) { S.config ||= {}; S.levels ||= {}; return; }
   const seed = await fetch('demo/tests.json').then((r) => r.json());
-  S = { tests: {}, keys: seed.keys, subs: {}, grades: {}, users: {}, teachers: [], config: {} };
+  S = { tests: {}, keys: seed.keys, subs: {}, grades: {}, users: {}, teachers: [], config: {}, levels: {} };
   seed.tests.forEach((t) => (S.tests[t.id] = t));
   persist();
 }
@@ -28,7 +29,7 @@ export async function onUser(cb) {
   const uid = teacher ? 'teacher' : 'u_' + email;
   const name = teacher ? (email === OWNERS[0] ? 'Dalya Weisbrod' : 'Ariel') : email.split('@')[0];
   const fullName = S.users[uid]?.fullName || '';
-  me = { uid, email, name: fullName || name, fullName, photo: '', teacher };
+  me = { uid, email, name: fullName || name, fullName, photo: '', teacher, level: !teacher && S.levels[levelKey(email)]?.level === 'easy' ? 'easy' : 'regular' };
   if (!teacher) { S.users[uid] = { ...S.users[uid], email, name, photo: '', lastSeen: Date.now() }; persist(); }
   cb(me);
 }
@@ -81,6 +82,12 @@ export async function reopen(subId) {
   const s = S.subs[subId];
   (s.attempts ||= []).push({ answers: s.answers, startedAt: s.startedAt, submittedAt: s.submittedAt });
   Object.assign(s, { answers: {}, submitted: false, submittedAt: null, startedAt: Date.now() });
+  persist();
+}
+export async function listLevels() { return clone(S.levels); }
+export async function setLevel(email, level) {
+  if (level === 'easy') S.levels[levelKey(email)] = { level: 'easy', email: String(email).trim().toLowerCase(), by: me.email, at: Date.now() };
+  else delete S.levels[levelKey(email)];
   persist();
 }
 export async function listUsers() { return Object.entries(S.users).map(([id, u]) => ({ id, ...u })); }

@@ -1,5 +1,5 @@
 import { SITE, firebaseConfig, OWNERS, ADMIN_ROLES } from './config.js';
-import { gradeSubmission, fillStatus, clean } from './grade.js';
+import { gradeSubmission, fillStatus, clean, levelKey } from './grade.js';
 
 const params = new URLSearchParams(location.search);
 // The preview (demo data) runs only on this computer; the public site never ships the demo file.
@@ -33,6 +33,20 @@ const when = (t) => {
 };
 const LETTERS = 'אבגדהוזח';
 
+// Two levels of tests. A test with no level is a regular one; a student with no record is on the regular level.
+const LEVELS = { regular: 'רמה רגילה', easy: 'רמה קלה' };
+const LEVELS_EN = { regular: 'Regular level', easy: 'Easier level' };
+const levelOf = (t) => (t?.level === 'easy' ? 'easy' : 'regular');
+// On the admin pages an easier test carries a small tag, so two tests with the same name can be told apart.
+const lvlChip = (t) => (levelOf(t) === 'easy' ? ' <span class="chip lvl">רמה קלה</span>' : '');
+const tName = (t) => `${t.title} ${t.subtitle || ''}`.trim() + (levelOf(t) === 'easy' ? ' (רמה קלה)' : '');
+// A choice question whose text is a sentence with a gap: the student picks the missing word.
+const isPick = (q) => q.type === 'mc' && BLANK.test(q.prompt || '');
+// A plain word to translate (shown big), as opposed to a sentence.
+const asWord = (q) => q.type === 'mc' && !isPick(q);
+// The sentence in English, behind a help button. Never for a translation question: it would give the answer away.
+const helpEn = (q) => (q.promptEn && (q.type === 'fill' || isPick(q)) ? q.promptEn : '');
+
 const PRAISE = ['כל הכבוד!', 'מעולה!', 'יפה מאוד!', 'בדיוק!', 'מצוין!', 'נהדר!', 'אלופים!', 'וואו, יפה!', 'תשובה מושלמת!', 'ככה בדיוק!'];
 const PRAISE_SUB = ['העברית שלך מתחזקת מפגישה לפגישה.', 'רואים שעבדת על המילים.', 'ממשיכים ככה!', 'זה בדיוק המונח.', 'איזו התקדמות!', 'מילה ששווה לזכור, וזכרת.'];
 const SOFT = ['כמעט!', 'לא נורא, לומדים!', 'קרוב!', 'זה בסדר, ממשיכים!', 'טעות היא חלק מהלמידה.'];
@@ -41,6 +55,10 @@ const STREAK = { 3: 'שלוש ברצף!', 5: 'חמש ברצף! איזה רצף!'
 let ME = null;
 let studentView = false;
 try { studentView = sessionStorage.getItem('ulpan.sv') === '1'; } catch {}
+// In the sample-student view the teacher chooses which level to look at.
+let svLevel = 'regular';
+try { svLevel = sessionStorage.getItem('ulpan.svl') === 'easy' ? 'easy' : 'regular'; } catch {}
+const myLevel = () => (ME?.teacher ? svLevel : ME?.level === 'easy' ? 'easy' : 'regular');
 function setStudentView(on) {
   studentView = on;
   try { sessionStorage.setItem('ulpan.sv', on ? '1' : '0'); } catch {}
@@ -138,9 +156,16 @@ function header() {
   if (ME?.teacher && studentView) {
     $('#top').insertAdjacentHTML('afterend', `<div class="sv-banner">
       <span class="sv-txt"><b>🎒 את במצב תלמידה לדוגמה</b><span>ככה התלמידים רואים את האתר. התשובות שלך לא נספרות בלוח.</span></span>
+      <span class="sv-lvl"><span>איזו רמה לראות:</span>${['regular', 'easy'].map((l) => `<button class="btn sm ${svLevel === l ? 'on' : ''}" data-svl="${l}" aria-pressed="${svLevel === l}">${LEVELS[l]}</button>`).join('')}</span>
       <span class="sv-act"><button class="btn sm" id="svreset">איפוס התשובות שלי</button><button class="btn sm primary" id="svback">חזרה ללוח המורה ←</button></span>
     </div>`);
     $('#svback').addEventListener('click', () => setStudentView(false));
+    $$('[data-svl]').forEach((b) => b.addEventListener('click', () => {
+      svLevel = b.dataset.svl;
+      try { sessionStorage.setItem('ulpan.svl', svLevel); } catch {}
+      location.hash = '#/';
+      route();
+    }));
     $('#svreset').addEventListener('click', async () => {
       const mine = await S.listMySubmissions();
       for (const s of mine) if (s.submitted || Object.keys(s.answers || {}).length) await S.reopen(s.id);
@@ -238,7 +263,8 @@ function namePage() {
 async function studentHome() {
   const [tests, subs] = await Promise.all([S.listTests(), S.listMySubmissions()]);
   const bySub = Object.fromEntries(subs.map((s) => [s.testId, s]));
-  const visible = tests.filter((t) => t.published && !t.archived);
+  // Each student gets only the tests of her own level.
+  const visible = tests.filter((t) => t.published && !t.archived && levelOf(t) === myLevel());
   const doneCount = visible.filter((t) => bySub[t.id]?.submitted).length;
   app.innerHTML = `
     <div class="page">
@@ -261,11 +287,11 @@ async function studentHome() {
     </div>`;
 }
 
-const qLabel = (q) => (q.type === 'mc' ? 'בחרו את התרגום הנכון' : 'כתבו את המילה החסרה בעברית');
+const qLabel = (q) => (isPick(q) ? 'בחרו את המילה החסרה' : q.type === 'mc' ? 'בחרו את התרגום הנכון' : 'כתבו את המילה החסרה בעברית');
 
 function promptHtml(q, inputHtml = '') {
   const p = clean(q.prompt);
-  if (q.type === 'mc') return `<div class="word">${bd(p)}</div>`;
+  if (asWord(q)) return `<div class="word">${bd(p)}</div>`;
   if (BLANK.test(p)) {
     const [a, ...rest] = p.split(BLANK);
     return `<p class="sentence" dir="rtl">${h(a)}${inputHtml || '<span class="gap">______</span>'}${h(rest.join('______'))}</p>`;
@@ -295,9 +321,10 @@ function englishFeedback(q, k, ok, near) {
 // Full sentence with the right word filled in, for the explanation box.
 function filledSentence(q, k) {
   const p = clean(q.prompt);
-  if (q.type !== 'fill' || !BLANK.test(p) || !(k?.accept || []).length) return '';
+  const word = q.type === 'fill' ? k?.accept?.[0] : isPick(q) && k?.correct != null ? q.options?.[k.correct] : '';
+  if (!BLANK.test(p) || !word) return '';
   const [a, ...rest] = p.split(BLANK);
-  return `<p class="filled" dir="rtl">${h(a)}<b>${h(k.accept[0])}</b>${h(rest.join('______'))}</p>`;
+  return `<p class="filled" dir="rtl">${h(a)}<b>${h(word)}</b>${h(rest.join('______'))}</p>`;
 }
 
 // The strip a teacher sees while trying a test the way a student gets it.
@@ -356,11 +383,13 @@ async function takeTest(id, preview = false) {
         <div class="card qcard" data-type="${q.type}">
           <div class="qmeta"><span>שאלה ${i + 1} מתוך ${qs.length}</span><span class="qlabel">${qLabel(q)}</span></div>
           ${promptHtml(q, input)}
+          ${helpEn(q) ? `<button class="en-btn q-en" id="qenbtn" aria-expanded="false" dir="ltr" lang="en">Don't understand the sentence? Read it in English</button><div class="en-fb q-en-fb" id="qenfb" dir="ltr" lang="en" hidden><p>${enText(helpEn(q))}</p></div>` : ''}
           ${q.type === 'mc' ? `<div class="opts">${(q.options || []).map((o, oi) => `<button class="opt" data-oi="${oi}"><span class="ol">${LETTERS[oi]}</span>${bd(o)}</button>`).join('')}</div>`
             : '<div class="check-row"><button class="btn primary" id="check">בדיקה</button><span class="muted small">אפשר גם ללחוץ Enter</span></div>'}
           <div id="fb"></div>
         </div>
       </div>`;
+    $('#qenbtn')?.addEventListener('click', () => { const en = $('#qenfb'); en.hidden = !en.hidden; $('#qenbtn').setAttribute('aria-expanded', String(!en.hidden)); });
     if (q.type === 'mc') $$('.opt').forEach((b) => b.addEventListener('click', () => answer(Number(b.dataset.oi))));
     else {
       const f = $('#fill');
@@ -473,7 +502,7 @@ async function resultPage(id, pre) {
         <div class="card review ${r.final ? 'right' : 'wrong'}">
           <span class="qnum">${n + 1}</span>
           <div class="qbody">
-            ${r.q.type === 'mc' ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
+            ${asWord(r.q) ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
             <div class="ans"><span class="lbl">התשובה שלך</span> ${answerText(r.q, r.given)} <span class="mark-${r.final ? 'r' : 'w'}">${r.final ? '✓' : '✗'}</span></div>
             ${!r.final ? `<div class="ans"><span class="lbl">התשובה הנכונה</span> ${correctText(r.q, r.key)}</div>` : ''}
             ${r.key?.explain ? `<p class="why sm">${bd(r.key.explain)}</p>` : ''}
@@ -505,7 +534,7 @@ function ovFor(grade, answers, old = false) {
 const gradeOf = (t, key, s, grade, old) => gradeSubmission(t, key, s, ovFor(grade, s?.answers, old));
 
 async function loadAll() {
-  const [tests, allSubs, grades, users, tEmails, roster] = await Promise.all([S.listTests(), S.listSubmissions(), S.listGrades(), S.listUsers(), teacherEmails(), S.getConfig('students')]);
+  const [tests, allSubs, grades, users, tEmails, roster, levels] = await Promise.all([S.listTests(), S.listSubmissions(), S.listGrades(), S.listUsers(), teacherEmails(), S.getConfig('students'), S.listLevels()]);
   const keys = Object.fromEntries(await Promise.all(tests.map(async (t) => [t.id, await S.getKey(t.id)])));
   // The teacher's own fixes per student (name, private note, removed from the list) live in one teacher-only record.
   // The name shown everywhere: the teacher's fix, else the full name the student typed, else the Google account name.
@@ -516,13 +545,15 @@ async function loadAll() {
     u.name = fix.name || u.fullName || u.name;
     u.note = fix.note || '';
     u.hidden = !!fix.hidden;
+    // The level comes from the list of easier-level addresses; everyone else is on the regular level.
+    u.level = levels[levelKey(u.email)]?.level === 'easy' ? 'easy' : 'regular';
   }
   const names = Object.fromEntries(users.map((u) => [u.id, u.name]));
   // Teachers' own tries (student view) and removed students stay out of the class numbers.
   const students = users.filter((u) => !tEmails.has(u.email));
   const gone = new Set(students.filter((u) => u.hidden).map((u) => u.id));
   const subs = allSubs.filter((s) => !tEmails.has(s.email) && !gone.has(s.uid)).map((s) => ({ ...s, name: names[s.uid] || s.name }));
-  return { tests, subs, grades, users: students.filter((u) => !u.hidden), removed: students.filter((u) => u.hidden), keys };
+  return { tests, subs, grades, users: students.filter((u) => !u.hidden), removed: students.filter((u) => u.hidden), keys, levels };
 }
 
 const millis = (v) => (v?.toMillis ? v.toMillis() : v?.seconds ? v.seconds * 1000 : v || null);
@@ -536,15 +567,19 @@ const names = (list, max = 3) => { const n = list.map((x) => bd(first(x))); retu
 
 // The word a question is about: the Hebrew word for translation questions, the missing word for fill-ins.
 function qWord(q, k) {
+  if (isPick(q)) return (k?.correct != null && q.options?.[k.correct]) || clean(q.prompt).replace(BLANK, '…').slice(0, 30);
   if (q.type === 'mc') return clean(q.prompt);
   return k?.accept?.[0] || clean(q.prompt).replace(BLANK, '…').slice(0, 30);
 }
 
 // Everything the teacher screens need, computed once.
 function analyze({ tests, subs, grades, users, keys }) {
-  const live = tests.filter((t) => !t.archived);
+  // The regular tests first, then the easier ones; inside each level, the order the teacher set.
+  const live = tests.filter((t) => !t.archived).sort((x, y) => (levelOf(x) === 'easy') - (levelOf(y) === 'easy'));
   const perTest = live.map((t) => {
     const key = keys[t.id];
+    // The students this test is meant for: the ones on its level.
+    const pool = users.filter((u) => u.level === levelOf(t));
     const ts = subs.filter((s) => s.testId === t.id);
     const graded = ts.map((s) => {
       // Every finished try, oldest first. While a student redoes the test, the last finished try still counts.
@@ -569,7 +604,7 @@ function analyze({ tests, subs, grades, users, keys }) {
       const right = rows.filter((x) => x.r.final).length;
       return { q, i, key: key?.answers?.[q.id], word: qWord(q, key?.answers?.[q.id]), n: rows.length, right, pct: rows.length ? Math.round((100 * right) / rows.length) : null, rows };
     });
-    return { t, key, graded, done, scores, avg: avgOf(scores), median: medianOf(scores), inProgress: graded.length - done.length, notStarted: users.filter((u) => !started.has(u.id)), qs };
+    return { t, key, graded, done, scores, avg: avgOf(scores), median: medianOf(scores), inProgress: graded.length - done.length, pool, notStarted: pool.filter((u) => !started.has(u.id)), qs };
   });
   return { live, perTest, archived: tests.filter((t) => t.archived) };
 }
@@ -584,7 +619,7 @@ function insightsFor(a, users) {
   const pm = pc(mc), pf = pc(fill);
   if (pm != null && pf != null && Math.abs(pm - pf) >= 12) out.push(['✍️', pf < pm ? `לכתוב את המילה בעברית קשה יותר מלזהות אותה: <bdi dir="ltr">${pf}%</bdi> הצלחה בהשלמה, מול <bdi dir="ltr">${pm}%</bdi> בתרגום.` : `בשאלות ההשלמה הכיתה מצליחה יותר (<bdi dir="ltr">${pf}%</bdi>) מאשר בתרגום (<bdi dir="ltr">${pm}%</bdi>).`]);
   for (const p of a.perTest) {
-    if (p.t.published && users.length && p.notStarted.length && p.notStarted.length < users.length) out.push(['⏳', `עוד לא התחילו את <b>${bd(p.t.title)}</b>: ${names(p.notStarted.map((u) => u.name))}.`]);
+    if (p.t.published && p.pool.length && p.notStarted.length && p.notStarted.length < p.pool.length) out.push(['⏳', `עוד לא התחילו את <b>${bd(p.t.title)}</b>: ${names(p.notStarted.map((u) => u.name))}.`]);
     if (p.inProgress) out.push(['✏️', `<b>${bd(p.t.title)}</b>: ${p.inProgress === 1 ? 'תלמיד/ה אחד/ת באמצע' : `${p.inProgress} תלמידים באמצע`} המבחן.`]);
   }
   // Change between consecutive tests per student
@@ -627,18 +662,19 @@ function spread(scores) {
 }
 
 // One row per student: full name, every test's grade, the average. Used on the home page and the students page.
-function studentRows(data, a) {
-  return data.users.map((u) => {
-    const mine = a.perTest.map((p) => ({ p, x: p.graded.find((x) => x.s.uid === u.id) }));
+// level = only the students of that level, with the tests of that level.
+function studentRows(data, a, level) {
+  return data.users.filter((u) => u.level === level).map((u) => {
+    const mine = a.perTest.filter((p) => levelOf(p.t) === level).map((p) => ({ p, x: p.graded.find((x) => x.s.uid === u.id) }));
     const pcts = mine.filter((m) => m.x?.s.submitted).map((m) => m.x.g.pct);
     return { u, mine, avg: avgOf(pcts) };
   }).sort((x, y) => String(x.u.name).localeCompare(String(y.u.name), 'he'));
 }
 
-function studentsTable(rows, a) {
+function studentsTable(rows, tests) {
   if (!rows.length) return '<p class="muted">עוד אין תלמידים. כשתלמיד/ה ייכנס/תיכנס לאתר עם <bdi dir="ltr">Gmail</bdi>, השם יופיע כאן לבד.</p>';
   return `<div class="table-wrap"><table class="stable cards">
-    <thead><tr><th class="name">שם</th>${a.perTest.map((p) => `<th>${bd(p.t.title)}</th>`).join('')}<th>ממוצע</th><th>נכנס/ה לאחרונה</th><th></th></tr></thead>
+    <thead><tr><th class="name">שם</th>${tests.map((p) => `<th>${bd(p.t.title)}</th>`).join('')}<th>ממוצע</th><th>נכנס/ה לאחרונה</th><th></th></tr></thead>
     <tbody>${rows.map(({ u, mine, avg }) => `<tr class="go-row" data-href="#/t/student/${encodeURIComponent(u.id)}">
       <td class="name"><a href="#/t/student/${encodeURIComponent(u.id)}"><span class="avatar sm">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : initials(u.name)}</span><span><b>${bd(u.name)}</b><small><bdi dir="ltr">${h(u.email)}</bdi></small></span></a></td>
       ${mine.map(({ p, x }) => `<td data-l="${h(p.t.title)}">${!x ? '<span class="muted small">לא התחיל/ה</span>' : x.s.submitted ? `<span class="score ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total}</bdi></span>${x.tries.length > 1 ? `<small class="tries">${x.tries.length} ניסיונות</small>` : ''}${x.s.retrying ? '<small class="chip progress">עושה שוב</small>' : ''}` : '<span class="chip progress">באמצע</span>'}</td>`).join('')}
@@ -657,6 +693,48 @@ async function dashboard() {
   const hard = a.perTest.flatMap((p) => p.qs.filter((q) => q.n >= 1).map((q) => ({ ...q, t: p.t }))).sort((x, y) => x.pct - y.pct).slice(0, 3);
   const shown = a.perTest.filter((p) => p.t.published).length;
   const answersN = a.perTest.reduce((n, p) => n + p.qs.reduce((m, q) => m + q.n, 0), 0);
+  const howMany = (n) => (n === 1 ? 'תלמיד/ה אחד/ת' : `${n} תלמידים`);
+  const levelHead = (l, n) => `<h3 class="lvl-h ${l}"><span>${LEVELS[l]}</span><small dir="ltr" lang="en">${LEVELS_EN[l]}</small><span class="muted lvl-n">${howMany(n)}</span></h3>`;
+  // One line per test. The arrows move a test only among the tests of its own level.
+  const sameLevel = (i, j) => !!a.perTest[j] && levelOf(a.perTest[j].t) === levelOf(a.perTest[i].t);
+  const testLine = (p, i) => `
+          <div class="tline">
+            <label class="switch pub"><input type="checkbox" data-pub="${h(p.t.id)}" ${p.t.published ? 'checked' : ''}><i></i><span>${p.t.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
+            <span class="tl-name"><b>${bd(p.t.title)}</b> <span class="muted">${bd(p.t.subtitle || '')}</span><small class="muted">${(p.t.questions || []).length} שאלות</small></span>
+            <span class="tl-num muted">${p.done.length}${p.pool.length ? ` מתוך ${p.pool.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b>` : ''}</span>
+            <span class="tl-act"><a class="btn sm try-btn" href="#/t/try/${encodeURIComponent(p.t.id)}">👀 לראות את המבחן כמו תלמיד/ה</a><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות ותשובות</a><a class="btn sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכת השאלות</a><span class="order"><small class="muted">סדר</small><button class="btn xs" data-move="-1" data-i="${i}" title="להזיז למעלה" aria-label="להזיז למעלה" ${sameLevel(i, i - 1) ? '' : 'disabled'}>↑</button><button class="btn xs" data-move="1" data-i="${i}" title="להזיז למטה" aria-label="להזיז למטה" ${sameLevel(i, i + 1) ? '' : 'disabled'}>↓</button></span></span>
+          </div>`;
+  const testGroup = (l) => {
+    const rows = a.perTest.map((p, i) => [p, i]).filter(([p]) => levelOf(p.t) === l);
+    return `${levelHead(l, users.filter((u) => u.level === l).length)}
+        <div class="tests-list">${rows.map(([p, i]) => testLine(p, i)).join('') || '<p class="muted">אין עדיין מבחנים ברמה הזאת. כשיוצרים או עורכים מבחן, בוחרים לאיזו רמה הוא שייך.</p>'}</div>`;
+  };
+  // The students, one table per level: each table shows only the tests of that level.
+  const studentsHtml = !users.length ? studentsTable([], []) : ['regular', 'easy'].map((l) => {
+    const rows = studentRows(data, a, l);
+    return `${levelHead(l, rows.length)}
+        ${rows.length ? studentsTable(rows, a.perTest.filter((p) => levelOf(p.t) === l)) : `<p class="muted">${l === 'easy' ? 'עוד אין תלמידים ברמה הקלה. מוסיפים אותם כאן למטה, ב"מי ברמה הקלה".' : 'אין תלמידים ברמה הרגילה.'}</p>`}`;
+  }).join('');
+  // The easier-level list: every address on it, whether that student has signed in yet or not.
+  const everyone = [...users, ...removed];
+  const easyList = Object.entries(data.levels).filter(([, v]) => v?.level === 'easy')
+    .map(([k, v]) => ({ email: v.email || k, u: everyone.find((u) => levelKey(u.email) === k) }))
+    .sort((x, y) => String(x.u?.name || x.email).localeCompare(String(y.u?.name || y.email), 'he'));
+  const regulars = users.filter((u) => u.level === 'regular' && u.email).sort((x, y) => String(x.name).localeCompare(String(y.name), 'he'));
+  const levelsHtml = `
+      <section class="card sect" id="levels">
+        <div class="sect-h"><h2>מי ברמה הקלה</h2><span class="muted" dir="ltr" lang="en">Who gets the easier tests</span></div>
+        <p class="muted small">כל מי שנכנס/ת לאתר מקבל/ת את המבחנים של הרמה הרגילה. מי שנמצא/ת ברשימה הזאת מקבל/ת במקומם את המבחנים של הרמה הקלה, אוטומטית, ברגע שנכנסים לאתר עם ה-<bdi dir="ltr">Gmail</bdi>. הקישור לאתר הוא אותו קישור לכולם. אפשר להוסיף כתובת גם לפני שהתלמיד/ה נכנס/ה לאתר בפעם הראשונה.</p>
+        <div class="lvl-list">${easyList.map((e) => `<div class="rline">
+          <span class="lvl-who">${e.u ? `<a href="#/t/student/${encodeURIComponent(e.u.id)}"><b>${bd(e.u.name)}</b></a>` : ''}<small><bdi dir="ltr">${h(e.u?.email || e.email)}</bdi></small>${e.u ? '' : '<span class="chip">עוד לא נכנס/ה לאתר</span>'}</span>
+          <button class="btn sm" data-unlevel="${h(e.email)}">החזרה לרמה הרגילה</button></div>`).join('') || '<p class="muted">עוד אין אף אחד ברמה הקלה.</p>'}</div>
+        <form class="lvl-add" id="lvl-form">
+          <label for="lvl-emails"><b>להוסיף לרמה הקלה</b> <span class="muted">כותבים או מדביקים כאן את כתובות ה-<bdi dir="ltr">Gmail</bdi> של התלמידים. אפשר כמה כתובות יחד, כל אחת בשורה משלה.</span></label>
+          <textarea id="lvl-emails" dir="ltr" rows="3" placeholder="name@gmail.com" autocapitalize="off" spellcheck="false"></textarea>
+          ${regulars.length ? `<label class="lvl-pick">או לבחור תלמיד/ה שכבר נכנס/ה לאתר<select id="lvl-pick"><option value="">בחירה מהרשימה…</option>${regulars.map((u) => `<option value="${h(u.email)}">${h(u.name)}</option>`).join('')}</select></label>` : ''}
+          <div class="row-l"><button class="btn primary" id="lvl-add">הוספה לרמה הקלה</button></div>
+        </form>
+      </section>`;
   app.innerHTML = `
     <div class="page">
       <div class="greet"><h1>שלום, ${bd(first(ME.name))}</h1><p class="muted">כל מה שיש באתר נמצא כאן: המבחנים, התלמידים וכל התשובות. כל דבר אפשר לפתוח, לראות ולשנות.</p></div>
@@ -674,23 +752,19 @@ async function dashboard() {
 
       <section class="card sect">
         <div class="sect-h"><h2>המבחנים</h2><span class="actions"><a class="btn sm primary" href="#/t/edit/new">+ מבחן חדש</a><a class="btn sm" href="#/t/import">ייבוא מ-<bdi dir="ltr">Google Forms</bdi></a></span></div>
+        <p class="muted small"><b>יש שתי רמות: רגילה וקלה.</b> כל תלמיד/ה רואה רק את המבחנים של הרמה שלו/ה. מי ברמה הקלה קובעים בהמשך העמוד, ב"מי ברמה הקלה".</p>
         <p class="muted small">התלמידים רואים רק מבחן שהמתג שלו דלוק (ירוק). מדליקים כשרוצים לשחרר את המבחן לכיתה. החצים משנים את הסדר שבו המבחנים מופיעים.</p>
         <p class="muted small"><b>👀 לראות את המבחן כמו תלמיד/ה</b> פותח את המבחן בדיוק כמו שהתלמידים מקבלים אותו, שאלה אחרי שאלה. זה עובד גם במבחן מוסתר, ושום דבר לא נשמר.</p>
-        <div class="tests-list">${a.perTest.map((p, i) => `
-          <div class="tline">
-            <label class="switch pub"><input type="checkbox" data-pub="${h(p.t.id)}" ${p.t.published ? 'checked' : ''}><i></i><span>${p.t.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
-            <span class="tl-name"><b>${bd(p.t.title)}</b> <span class="muted">${bd(p.t.subtitle || '')}</span><small class="muted">${(p.t.questions || []).length} שאלות</small></span>
-            <span class="tl-num muted">${p.done.length}${users.length ? ` מתוך ${users.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b>` : ''}</span>
-            <span class="tl-act"><a class="btn sm try-btn" href="#/t/try/${encodeURIComponent(p.t.id)}">👀 לראות את המבחן כמו תלמיד/ה</a><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות ותשובות</a><a class="btn sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכת השאלות</a><span class="order"><small class="muted">סדר</small><button class="btn xs" data-move="-1" data-i="${i}" title="להזיז למעלה" aria-label="להזיז למעלה" ${i ? '' : 'disabled'}>↑</button><button class="btn xs" data-move="1" data-i="${i}" title="להזיז למטה" aria-label="להזיז למטה" ${i < a.perTest.length - 1 ? '' : 'disabled'}>↓</button></span></span>
-          </div>`).join('') || '<p class="muted">אין עדיין מבחנים.</p>'}</div>
+        ${['regular', 'easy'].map(testGroup).join('')}
         ${a.archived.length ? `<div class="removed"><h3>מבחנים שהוסרו</h3>${a.archived.map((t) => `<div class="rline"><span><b>${bd(t.title)}</b> <span class="muted">${bd(t.subtitle || '')}</span></span><button class="btn sm" data-restore="${h(t.id)}">החזרה</button></div>`).join('')}<p class="muted small">מבחן שמחזירים חוזר מוסתר. התוצאות שלו נשמרו.</p></div>` : ''}
       </section>
 
       <section class="card sect">
         <div class="sect-h"><h2>התלמידים</h2><span class="muted">${users.length ? 'לחיצה על שם פותחת את כל הפרטים והתשובות של התלמיד/ה. שם אפשר גם לשנות.' : ''}</span></div>
-        ${studentsTable(studentRows(data, a), a)}
+        ${studentsHtml}
         ${removed.length ? `<div class="removed"><h3>תלמידים שהוסרו מהרשימה</h3>${removed.map((u) => `<div class="rline"><span><b>${bd(u.name)}</b> <small class="muted"><bdi dir="ltr">${h(u.email)}</bdi></small></span><button class="btn sm" data-back="${h(u.id)}">החזרה לרשימה</button></div>`).join('')}</div>` : ''}
       </section>
+${levelsHtml}
 
       <div class="doors">
         <a class="card sect link-card" href="#/t/answers">
@@ -741,6 +815,33 @@ async function dashboard() {
     catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
     refresh();
   }));
+  // ---- the easier-level list ----
+  $('#lvl-pick')?.addEventListener('change', (e) => {
+    if (!e.target.value) return;
+    const box = $('#lvl-emails');
+    box.value = (box.value.trim() ? box.value.trim() + '\n' : '') + e.target.value;
+    e.target.value = '';
+  });
+  $('#lvl-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    // Takes every address out of whatever was pasted (one per line, with commas, or with names around them).
+    const found = [...new Set($('#lvl-emails').value.toLowerCase().match(/[^\s<>,;:()"']+@[^\s<>,;:()"'@]+\.[a-z]{2,}/g) || [])];
+    const list = found.filter((x) => !OWNERS.includes(x));
+    if (!list.length) return toast(found.length ? 'זו כתובת של מי שמנהל את האתר, לא של תלמיד/ה' : 'לא מצאתי כאן כתובת מייל', 'bad');
+    const btn = $('#lvl-add');
+    btn.disabled = true;
+    try {
+      for (const x of list) await S.setLevel(x, 'easy');
+      toast(list.length === 1 ? 'כתובת אחת נוספה לרמה הקלה' : `${list.length} כתובות נוספו לרמה הקלה`);
+    } catch (err) { toast('לא נשמר: ' + err.message, 'bad'); }
+    refresh();
+  });
+  $$('[data-unlevel]').forEach((b) => b.addEventListener('click', async () => {
+    b.disabled = true;
+    try { await S.setLevel(b.dataset.unlevel, 'regular'); toast('חזר/ה לרמה הרגילה'); }
+    catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+    refresh();
+  }));
 }
 
 function csvCell(v) { const s = String(v ?? ''); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; }
@@ -785,7 +886,7 @@ async function board(id) {
   app.innerHTML = `
     <div class="page wide">
       <a href="#/" class="back">→ ראשי</a>
-      <div class="greet row"><div><h1>${bd(test.title)} <span class="muted">${bd(test.subtitle || '')}</span></h1>
+      <div class="greet row"><div><h1>${bd(test.title)} <span class="muted">${bd(test.subtitle || '')}</span>${lvlChip(test)}</h1>
         <p class="muted">${qs.length} שאלות${test.archived ? ' · <span class="chip">המבחן הוסר</span>' : ''}</p></div>
         <div class="actions">
           <label class="switch pub"><input type="checkbox" id="pub" ${test.published ? 'checked' : ''}><i></i><span>${test.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
@@ -794,7 +895,7 @@ async function board(id) {
           <button class="btn sm" id="csv">ייצוא התוצאות לאקסל</button>
         </div></div>
       <div class="kpis">
-        <div class="kpi"><span>סיימו</span><b>${p.done.length}${users.length ? `<small> מתוך ${users.length}</small>` : ''}</b></div>
+        <div class="kpi"><span>סיימו</span><b>${p.done.length}${p.pool.length ? `<small> מתוך ${p.pool.length}</small>` : ''}</b></div>
         <div class="kpi"><span>באמצע המבחן</span><b>${p.inProgress}</b></div>
         <div class="kpi"><span>ממוצע</span><b><bdi dir="ltr">${p.avg == null ? '–' : p.avg + '%'}</bdi></b></div>
         <div class="kpi"><span>חציון</span><b><bdi dir="ltr">${p.median == null ? '–' : p.median + '%'}</bdi></b></div>
@@ -856,7 +957,7 @@ async function board(id) {
     const r = g.rows.find((x) => x.q.id === c.dataset.q);
     const n = qs.indexOf(r.q) + 1;
     const v = await modal(`<h2>${bd(s.name)} · שאלה ${n}</h2>
-      ${r.q.type === 'mc' ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
+      ${asWord(r.q) ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
       <div class="ans"><span class="lbl">תשובה</span> ${answerText(r.q, r.given)}</div>
       <div class="ans"><span class="lbl">התשובה הנכונה</span> ${correctText(r.q, r.key)}</div>
       <p class="muted small">${r.overridden ? `סימנת את זה כ${r.final ? 'נכון' : 'טעות'}.` : r.status === 'near' ? 'קרוב לכתיב הנכון. ההחלטה שלך.' : 'נבדק אוטומטית.'}</p>`,
@@ -947,8 +1048,11 @@ async function studentPage(uid) {
   const a = analyze(data);
   marks.clear();
   const u = [...data.users, ...data.removed].find((x) => x.id === uid) || { id: uid, name: data.subs.find((s) => s.uid === uid)?.name || 'תלמיד/ה', email: '' };
+  u.level ||= 'regular';
   const subOf = (p) => data.subs.find((s) => s.uid === uid && s.testId === p.t.id);
-  const mine = a.perTest.map((p) => ({ p, sub: subOf(p), x: p.graded.find((x) => x.s.uid === uid), tries: triesOf(subOf(p), p.t, p.key, data.grades[subOf(p)?.id]) }));
+  const mine = a.perTest.map((p) => ({ p, sub: subOf(p), x: p.graded.find((x) => x.s.uid === uid), tries: triesOf(subOf(p), p.t, p.key, data.grades[subOf(p)?.id]) }))
+    // The tests of the student's level, and any test of the other level she already answered.
+    .filter((m) => levelOf(m.p.t) === u.level || m.sub);
   const pcts = mine.filter((m) => m.x?.s.submitted).map((m) => m.x.g.pct);
   const gotRight = mine.reduce((n, { x }) => n + (x ? x.g.rows.filter((r) => r.final).length : 0), 0);
   const answeredN = mine.reduce((n, { x }) => n + (x ? x.g.rows.filter((r) => answered(r.given)).length : 0), 0);
@@ -964,6 +1068,7 @@ async function studentPage(uid) {
         ${fact('שם מלא', `<b>${bd(u.name)}</b>`, '<button class="btn sm" id="rename">שינוי השם</button>')}
         ${u.typedName && u.typedName !== u.name ? fact('השם שהתלמיד/ה כתב/ה', bd(u.typedName)) : ''}
         ${u.googleName && u.googleName !== u.name ? fact('השם בחשבון <bdi dir="ltr">Google</bdi>', bd(u.googleName)) : ''}
+        ${u.email ? fact('רמה', `<b>${LEVELS[u.level]}</b> <span class="muted small">רואה רק את המבחנים של ה${LEVELS[u.level]}</span>`, `<button class="btn sm" id="setlevel">${u.level === 'easy' ? 'העברה לרמה הרגילה' : 'העברה לרמה הקלה'}</button>`) : ''}
         ${fact('אימייל', u.email ? `<a href="mailto:${h(u.email)}"><bdi dir="ltr">${h(u.email)}</bdi></a>` : '–')}
         ${fact('נכנס/ה לאתר לאחרונה', u.lastSeen ? `${fullDate(u.lastSeen)} <span class="muted">(${when(u.lastSeen)})</span>` : '–')}
         ${Number.isFinite(firstSeen) ? fact('התחיל/ה מבחן ראשון', fullDate(firstSeen)) : ''}
@@ -975,14 +1080,14 @@ async function studentPage(uid) {
 
     <div class="kpis">
       <div class="kpi"><span>ממוצע</span><b><bdi dir="ltr">${pcts.length ? avgOf(pcts) + '%' : '–'}</bdi></b></div>
-      <div class="kpi"><span>מבחנים שסיים/ה</span><b>${pcts.length}<small> מתוך ${a.perTest.length}</small></b></div>
+      <div class="kpi"><span>מבחנים שסיים/ה</span><b>${pcts.length}<small> מתוך ${mine.length}</small></b></div>
       <div class="kpi"><span>תשובות נכונות</span><b>${gotRight}<small> מתוך ${answeredN}</small></b></div>
     </div>
 
     ${mine.map(({ p, sub, x, tries }, ti) => {
       const open = Math.max(0, tries.findIndex((t) => t.counts));
       return `<section class="card sect">
-      <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span></h2>
+      <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span>${lvlChip(p.t)}</h2>
         ${!x ? '<span class="chip">לא התחיל/ה</span>' : x.s.retrying ? `<span class="score big ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total} · ${x.g.pct}%</bdi></span>` : x.s.submitted ? `<span class="score big ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total} · ${x.g.pct}%</bdi></span>` : '<span class="chip progress">באמצע המבחן</span>'}</div>
       ${!tries.length ? '<p class="muted">עוד לא ענה/תה על אף שאלה במבחן הזה.</p>' : `
         ${tries.length > 1 ? `<p class="muted small">עשה/תה את המבחן ${tries.length} פעמים. הציון שנספר הוא של הניסיון האחרון שהסתיים. לחיצה על ניסיון מראה את התשובות שלו:</p>
@@ -1007,6 +1112,13 @@ async function studentPage(uid) {
     const v = await askText('שינוי השם', u.name, 'השם הזה יופיע בלוח, בטבלאות ובקובצי האקסל.');
     if (!v || v === u.name) return;
     if (await save({ name: v }, 'השם נשמר')) refresh();
+  });
+  $('#setlevel')?.addEventListener('click', async (e) => {
+    const to = u.level === 'easy' ? 'regular' : 'easy';
+    e.currentTarget.disabled = true;
+    try { await S.setLevel(u.email, to); toast(`עבר/ה ל${LEVELS[to]}. מהכניסה הבאה לאתר יופיעו המבחנים של הרמה הזאת.`); }
+    catch (err) { toast('לא נשמר: ' + err.message, 'bad'); }
+    refresh();
   });
   $('#savenote').addEventListener('click', () => save({ note: $('#note').value.trim() }, 'ההערה נשמרה'));
   $('#hide')?.addEventListener('click', async () => {
@@ -1036,7 +1148,7 @@ async function answersPage() {
     ${!all.length ? '<div class="card empty"><h3>עוד אין תשובות</h3><p class="muted">כשתלמידים יענו על מבחן, כל תשובה תופיע כאן.</p><a class="btn" href="#/">חזרה לראשי</a></div>' : `
     <div class="card filters">
       <label>איזה תלמיד/ה<select id="f-student"><option value="">כל התלמידים</option>${people.map(([id, n]) => `<option value="${h(id)}" ${id === ansFilter.student ? 'selected' : ''}>${h(n)}</option>`).join('')}</select></label>
-      <label>איזה מבחן<select id="f-test"><option value="">כל המבחנים</option>${a.perTest.map((p) => `<option value="${h(p.t.id)}" ${p.t.id === ansFilter.test ? 'selected' : ''}>${h(`${p.t.title} ${p.t.subtitle || ''}`.trim())}</option>`).join('')}</select></label>
+      <label>איזה מבחן<select id="f-test"><option value="">כל המבחנים</option>${a.perTest.map((p) => `<option value="${h(p.t.id)}" ${p.t.id === ansFilter.test ? 'selected' : ''}>${h(tName(p.t))}</option>`).join('')}</select></label>
       <label>מה להראות<select id="f-show"><option value="all">את כל התשובות</option><option value="wrong" ${ansFilter.show === 'wrong' ? 'selected' : ''}>רק טעויות</option></select></label>
       <button class="btn" id="a-csv">הורדה לאקסל</button>
     </div>
@@ -1053,7 +1165,7 @@ async function answersPage() {
       <thead><tr><th>תלמיד/ה</th><th>מבחן</th><th>#</th><th>השאלה</th><th>מה ענה/תה</th><th>התשובה הנכונה</th><th>סימון</th><th></th></tr></thead>
       <tbody>${rows.map(({ p, x, r, n }) => `<tr class="${r.final ? 'right' : 'wrong'}">
         <td class="who" data-l="תלמיד/ה"><a href="#/t/student/${encodeURIComponent(x.s.uid)}">${bd(x.s.name)}</a></td>
-        <td data-l="מבחן">${bd(p.t.title)}${x.s.submitted ? '' : ' <small class="chip progress">באמצע</small>'}</td>
+        <td data-l="מבחן">${bd(p.t.title)}${lvlChip(p.t)}${x.s.submitted ? '' : ' <small class="chip progress">באמצע</small>'}</td>
         <td class="num muted" data-l="שאלה">${n + 1}</td>
         <td data-l="השאלה">${qPlain(r.q)}</td>
         <td data-l="מה ענה/תה"><b>${answerText(r.q, r.given)}</b></td>
@@ -1066,7 +1178,7 @@ async function answersPage() {
   for (const [sel, k] of [['#f-student', 'student'], ['#f-test', 'test'], ['#f-show', 'show']]) $(sel).addEventListener('change', (e) => { ansFilter[k] = e.target.value; draw(); });
   $('#a-csv').addEventListener('click', () => {
     const head = ['תלמיד/ה', 'אימייל', 'מבחן', 'שאלה', 'השאלה', 'מה ענה/תה', 'התשובה הנכונה', 'סימון'];
-    const rows = rowsNow().map(({ p, x, r, n }) => [x.s.name, x.s.email, `${p.t.title} ${p.t.subtitle || ''}`.trim(), n + 1, clean(r.q.prompt), answerPlain(r.q, r.given), correctPlain(r.q, r.key), r.final ? 'נכון' : 'טעות']);
+    const rows = rowsNow().map(({ p, x, r, n }) => [x.s.name, x.s.email, tName(p.t), n + 1, clean(r.q.prompt), answerPlain(r.q, r.given), correctPlain(r.q, r.key), r.final ? 'נכון' : 'טעות']);
     download(`כל התשובות ${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   });
 }
@@ -1089,8 +1201,8 @@ async function statsPage() {
     <section class="card sect"><div class="sect-h"><h2>מילים לחזרה</h2><span class="muted">המילים שהכי פחות הצליחו בהן, מכל המבחנים</span></div>
       ${hardWords.length ? barList(hardWords.map((q) => ({ label: bd(q.word), pct: q.pct, tone: tone(q.pct), note: `${q.right}/${q.n}` }))) : '<p class="muted">יופיע אחרי שתלמידים יענו.</p>'}</section>
     ${a.perTest.map((p) => `<section class="card sect">
-      <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span></h2><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">לכל הפרטים של המבחן ←</a></div>
-      <p class="muted">${p.done.length}${users.length ? ` מתוך ${users.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b> · חציון <bdi dir="ltr">${p.median}%</bdi>` : ''}${p.t.published ? '' : ' · <span class="chip new">מוסתר מהתלמידים</span>'}</p>
+      <div class="sect-h"><h2>${bd(p.t.title)} <span class="muted">${bd(p.t.subtitle || '')}</span>${lvlChip(p.t)}</h2><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">לכל הפרטים של המבחן ←</a></div>
+      <p class="muted">${p.done.length}${p.pool.length ? ` מתוך ${p.pool.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b> · חציון <bdi dir="ltr">${p.median}%</bdi>` : ''}${p.t.published ? '' : ' · <span class="chip new">מוסתר מהתלמידים</span>'}</p>
       ${p.qs.some((q) => q.n) ? `<div class="table-wrap"><table class="atable classq cards">
         <thead><tr><th>#</th><th>השאלה</th><th>התשובה הנכונה</th><th>כמה צדקו</th><th>מי טעה</th></tr></thead>
         <tbody>${p.qs.map((q) => {
@@ -1105,7 +1217,9 @@ async function statsPage() {
 }
 
 // ---------- editor ----------
+// pick = a choice question whose text is a sentence with a gap; the options are the words to choose from.
 function blankQuestion(type) {
+  if (type === 'pick') return { id: 'q' + uid8(), type: 'mc', prompt: '______', options: ['', '', ''] };
   return type === 'mc' ? { id: 'q' + uid8(), type: 'mc', prompt: '', options: ['', '', '', ''] } : { id: 'q' + uid8(), type: 'fill', prompt: '' };
 }
 
@@ -1138,6 +1252,7 @@ async function editor(id) {
         <div class="card form">
           <label>שם המבחן<input id="t-title" dir="auto" value="${h(test.title)}" placeholder="Mini Assessment 4"></label>
           <label>כותרת משנה<input id="t-sub" dir="auto" value="${h(test.subtitle || '')}" placeholder="Units 10-12"></label>
+          <label>לאיזו רמה המבחן שייך<select id="t-level"><option value="regular">רמה רגילה</option><option value="easy" ${levelOf(test) === 'easy' ? 'selected' : ''}>רמה קלה</option></select><span class="muted small">תלמידים ברמה הקלה רואים רק מבחנים של הרמה הקלה. כל השאר רואים רק מבחנים של הרמה הרגילה.</span></label>
           <label>הוראות לתלמידים<textarea id="t-ins" dir="rtl" rows="2" placeholder="לא חובה">${h(test.instructions || '')}</textarea></label>
           <label>הוראות באנגלית (מופיעות רק בלחיצה על הכפתור)<textarea id="t-ins-en" dir="ltr" rows="2" placeholder="Questions 1-6: choose the correct translation.">${h(test.instructionsEn || '')}</textarea></label>
           <label class="switch"><input type="checkbox" id="t-pub" ${test.published ? 'checked' : ''}><i></i>פורסם (התלמידים רואים אותו)</label>
@@ -1146,21 +1261,22 @@ async function editor(id) {
           const k = key.answers[q.id] || {};
           return `<div class="card eq ${missingKey(q) ? 'missing' : ''}" data-i="${n}">
             <div class="eq-head"><span class="qnum">${n + 1}</span>
-              <select data-f="type"><option value="mc" ${q.type === 'mc' ? 'selected' : ''}>בחירה מרובה</option><option value="fill" ${q.type === 'fill' ? 'selected' : ''}>השלמת מילה חסרה</option></select>
+              <select data-f="type"><option value="mc" ${asWord(q) ? 'selected' : ''}>בחירה מרובה (תרגום)</option><option value="pick" ${isPick(q) ? 'selected' : ''}>בחירת המילה החסרה במשפט</option><option value="fill" ${q.type === 'fill' ? 'selected' : ''}>כתיבת המילה החסרה</option></select>
               <span class="grow"></span>
               <button class="btn ghost xs" data-act="up" ${n ? '' : 'disabled'} title="למעלה">↑</button><button class="btn ghost xs" data-act="down" ${n < test.questions.length - 1 ? '' : 'disabled'} title="למטה">↓</button><button class="btn ghost xs danger" data-act="del">מחיקה</button>
             </div>
             ${q.type === 'mc' ? `
-              <label>מילה או שאלה<input data-f="prompt" dir="auto" value="${h(clean(q.prompt))}" placeholder="מרחב בטוח"></label>
+              ${isPick(q) ? `<label>משפט (______ במקום המילה החסרה). התלמידים בוחרים את המילה מתוך האפשרויות<input data-f="prompt" dir="rtl" value="${h(clean(q.prompt))}" placeholder="אנחנו נפגשים פעם בשבוע. זו ה______."></label>` : `<label>מילה או שאלה<input data-f="prompt" dir="auto" value="${h(clean(q.prompt))}" placeholder="מרחב בטוח"></label>`}
               <div class="eopts">${(q.options || []).map((o, oi) => `<div class="eopt"><input type="radio" name="c${n}" data-f="correct" value="${oi}" ${k.correct != null && Number(k.correct) === oi ? 'checked' : ''} title="התשובה הנכונה"><input data-f="opt" data-oi="${oi}" dir="auto" value="${h(o)}" placeholder="אפשרות ${LETTERS[oi]}"><button class="btn ghost xs" data-act="delopt" data-oi="${oi}" title="מחיקת אפשרות">×</button></div>`).join('')}
                 <div class="row-l"><button class="btn ghost xs" data-act="addopt">+ אפשרות</button><span class="muted small">העיגול המסומן = התשובה הנכונה.</span></div></div>` : `
               <label>משפט (______ במקום המילה החסרה)<input data-f="prompt" dir="rtl" value="${h(clean(q.prompt))}" placeholder="המפגשים מתקיימים פעם בשבוע. זו ה______ של הטיפול."></label>
               <label>תשובות שמתקבלות (מופרדות בפסיק)<input data-f="accept" dir="rtl" value="${h((k.accept || []).join(', '))}" placeholder="תדירות"></label>`}
+            ${q.type === 'fill' || isPick(q) ? `<label>המשפט באנגלית (לא חובה. מופיע לפני התשובה, רק אם התלמיד/ה לוחץ/ת על כפתור העזרה)<input data-f="promptEn" dir="ltr" value="${h(q.promptEn || '')}" placeholder="We meet once a week. This is the ______."></label>` : ''}
             <label>הסבר (מופיע לתלמיד/ה מיד אחרי התשובה)<textarea data-f="explain" dir="rtl" rows="2" placeholder="תדירות = frequency: כמה פעמים נפגשים.">${h(k.explain || '')}</textarea></label>
             <label>הסבר באנגלית (מופיע רק אם התלמיד/ה לוחץ/ת על הכפתור)<textarea data-f="explainEn" dir="ltr" rows="2" placeholder="The answer is תדירות = frequency: how often you meet.">${h(k.explainEn || '')}</textarea></label>
           </div>`;
         }).join('')}</div>
-        <div class="add-row"><button class="btn" data-add="mc">+ בחירה מרובה</button><button class="btn" data-add="fill">+ השלמת מילה</button></div>
+        <div class="add-row"><button class="btn" data-add="mc">+ בחירה מרובה (תרגום)</button><button class="btn" data-add="pick">+ בחירת המילה החסרה</button><button class="btn" data-add="fill">+ כתיבת המילה החסרה</button></div>
         <div class="save-row"><button class="btn primary big" id="save2">שמירה</button><span class="muted small">שום שינוי לא נשמר עד שלוחצים שמירה.</span></div>
         ${!isNew ? `<div class="danger-zone">
           <p><button class="btn sm" id="dup">שכפול המבחן</button> <span class="muted small">יוצר עותק מוסתר של המבחן. אפשר לשנות אותו בלי לגעת במקורי.</span></p>
@@ -1175,12 +1291,15 @@ async function editor(id) {
     test.instructions = $('#t-ins').value.trim();
     test.instructionsEn = $('#t-ins-en').value.trim();
     test.published = $('#t-pub').checked;
+    if ($('#t-level').value === 'easy') test.level = 'easy'; else delete test.level;
     $$('.eq').forEach((el) => {
       const q = test.questions[+el.dataset.i];
       const k = (key.answers[q.id] ||= {});
       q.prompt = $('[data-f="prompt"]', el).value.trim();
       k.explain = $('[data-f="explain"]', el).value.trim();
       k.explainEn = $('[data-f="explainEn"]', el).value.trim();
+      const pe = $('[data-f="promptEn"]', el);
+      if (pe) { if (pe.value.trim()) q.promptEn = pe.value.trim(); else delete q.promptEn; }
       if (q.type === 'mc') {
         q.options = $$('[data-f="opt"]', el).map((x) => x.value.trim());
         const c = $('[data-f="correct"]:checked', el);
@@ -1198,8 +1317,20 @@ async function editor(id) {
       sync();
       const n = +s.closest('.eq').dataset.i;
       const old = test.questions[n];
-      test.questions[n] = { ...blankQuestion(s.value), id: old.id, prompt: old.prompt };
-      key.answers[old.id] = { explain: key.answers[old.id]?.explain || '', explainEn: key.answers[old.id]?.explainEn || '' };
+      const was = key.answers[old.id] || {};
+      const next = { ...blankQuestion(s.value), id: old.id, prompt: old.prompt };
+      const k = { explain: was.explain || '', explainEn: was.explainEn || '' };
+      if (old.promptEn) next.promptEn = old.promptEn;
+      if (s.value === 'pick') {
+        // The sentence keeps its gap; the word that was the right answer becomes the first option, already marked.
+        if (!BLANK.test(next.prompt)) next.prompt = `${next.prompt} ______`.trim();
+        const word = old.type === 'fill' ? was.accept?.[0] : '';
+        if (word) { next.options[0] = word; k.correct = 0; }
+      } else if (s.value === 'fill' && isPick(old) && was.correct != null && old.options?.[was.correct]) {
+        k.accept = [old.options[was.correct]];
+      } else if (s.value === 'mc') next.prompt = next.prompt.replace(BLANK, '').replace(/\s+/g, ' ').trim();
+      test.questions[n] = next;
+      key.answers[old.id] = k;
       draw();
     }));
     $$('[data-act]').forEach((b) => b.addEventListener('click', () => {
@@ -1346,16 +1477,16 @@ function draftToImport(raw) {
       const correct = Number.isInteger(k.correct) && k.correct >= 0 && k.correct < options.length ? k.correct : null;
       if (correct == null) missing++;
       answers[id] = { correct, explain: String(k.explain || ''), explainEn: String(k.explainEn || '') };
-      return { id, type, prompt: String(q.prompt || ''), options };
+      return { id, type, prompt: String(q.prompt || ''), options, ...(q.promptEn ? { promptEn: String(q.promptEn) } : {}) };
     }
     const accept = (k.accept || []).map(String).filter(Boolean);
     if (!accept.length) missing++;
     answers[id] = { accept, explain: String(k.explain || ''), explainEn: String(k.explainEn || '') };
-    return { id, type, prompt: String(q.prompt || '') };
+    return { id, type, prompt: String(q.prompt || ''), ...(q.promptEn ? { promptEn: String(q.promptEn) } : {}) };
   });
   if (!questions.length) throw new Error('אין שאלות במבחן שהעוזר הכין.');
   return {
-    test: { id: '', title: String(d.test.title || ''), subtitle: String(d.test.subtitle || ''), instructions: String(d.test.instructions || ''), instructionsEn: String(d.test.instructionsEn || ''), published: false, questions, _assistant: true, _missing: missing },
+    test: { id: '', title: String(d.test.title || ''), subtitle: String(d.test.subtitle || ''), instructions: String(d.test.instructions || ''), instructionsEn: String(d.test.instructionsEn || ''), ...(d.test.level === 'easy' ? { level: 'easy' } : {}), published: false, questions, _assistant: true, _missing: missing },
     key: { answers },
   };
 }
@@ -1457,7 +1588,7 @@ async function settingsPage() {
     const rows = subs.map((s) => {
       const t = tests.find((x) => x.id === s.testId);
       const g = t ? gradeOf(t, keys[t.id], s, grades[s.id]) : { score: '', total: '', pct: '' };
-      return [t ? `${t.title} ${t.subtitle || ''}`.trim() : s.testId, s.name, s.email, s.submitted ? 'הושלם' : 'בתהליך', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, g.pct];
+      return [t ? tName(t) : s.testId, s.name, s.email, s.submitted ? 'הושלם' : 'בתהליך', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, g.pct];
     });
     download(`ulpan-results-${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   });

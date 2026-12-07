@@ -7,6 +7,14 @@ export function clean(s) {
   return String(s ?? '').replace(MARKS, '').trim();
 }
 
+// The name a student's level is filed under. Gmail ignores dots and anything after a plus sign,
+// so the same person is found however the address was typed. firestore.rules has the same rule (levelKey).
+export function levelKey(email) {
+  const e = String(email ?? '').trim().toLowerCase();
+  const m = e.match(/^([^@]+)@(gmail|googlemail)\.com$/);
+  return m ? m[1].split('+')[0].replace(/\./g, '') + '@gmail.com' : e;
+}
+
 // Normalize a typed Hebrew/English answer for comparison.
 export function norm(s) {
   return clean(s)

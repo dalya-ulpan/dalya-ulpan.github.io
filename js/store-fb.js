@@ -7,9 +7,10 @@ import {
 import {
   initializeFirestore, persistentLocalCache, persistentMultipleTabManager, doc, getDoc, getDocs, setDoc,
   updateDoc, collection, query, where, serverTimestamp, writeBatch, deleteField, arrayUnion,
-  onSnapshot, orderBy, limit, addDoc,
+  onSnapshot, orderBy, limit, addDoc, deleteDoc,
 } from 'https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js';
 import { firebaseConfig, OWNERS } from './config.js';
+import { levelKey } from './grade.js';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -38,6 +39,9 @@ export function onUser(cb) {
     // The full name the student typed once; Google's name is often a nickname or a first name only.
     try { me.fullName = (await getDoc(doc(db, 'users', me.uid))).data()?.fullName || ''; } catch { me.fullName = ''; }
     if (me.fullName) me.name = me.fullName;
+    // Which set of tests this student gets. Only students the teacher put on the easier list have a record.
+    me.level = 'regular';
+    if (!me.teacher) try { if ((await getDoc(doc(db, 'levels', levelKey(me.email)))).data()?.level === 'easy') me.level = 'easy'; } catch {}
     setDoc(doc(db, 'users', me.uid), { email: me.email, name: u.displayName || u.email, photo: me.photo, lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
     cb(me);
   });
@@ -146,12 +150,23 @@ export async function reopen(subId) {
     answers: {}, submitted: false, submittedAt: null, startedAt: serverTimestamp(),
   });
 }
+// Who is on the easier level: { key: { level, email } }. A student with no record is on the regular level.
+export async function listLevels() {
+  const out = {};
+  (await getDocs(collection(db, 'levels'))).docs.forEach((d) => (out[d.id] = d.data()));
+  return out;
+}
+export async function setLevel(email, level) {
+  const ref = doc(db, 'levels', levelKey(email));
+  if (level === 'easy') await setDoc(ref, { level: 'easy', email: String(email).trim().toLowerCase(), by: me.email, at: serverTimestamp() });
+  else await deleteDoc(ref);
+}
 export async function listUsers() {
   return (await getDocs(collection(db, 'users'))).docs.map(data).map(fixTimes);
 }
 export async function exportAll() {
   const out = { exportedAt: new Date().toISOString() };
-  for (const c of ['tests', 'keys', 'submissions', 'grades', 'users', 'config'])
+  for (const c of ['tests', 'keys', 'submissions', 'grades', 'users', 'config', 'levels'])
     out[c] = (await getDocs(collection(db, c))).docs.map((d) => ({ id: d.id, ...JSON.parse(JSON.stringify(d.data())) }));
   return out;
 }
