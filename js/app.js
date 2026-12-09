@@ -1,5 +1,5 @@
 import { SITE, firebaseConfig, OWNERS, ADMIN_ROLES } from './config.js';
-import { gradeSubmission, fillStatus, clean, levelKey } from './grade.js';
+import { gradeSubmission, clean, levelKey } from './grade.js';
 
 const params = new URLSearchParams(location.search);
 // The preview (demo data) runs only on this computer; the public site never ships the demo file.
@@ -46,11 +46,6 @@ const isPick = (q) => q.type === 'mc' && BLANK.test(q.prompt || '');
 const asWord = (q) => q.type === 'mc' && !isPick(q);
 // The sentence in English, behind a help button. Never for a translation question: it would give the answer away.
 const helpEn = (q) => (q.promptEn && (q.type === 'fill' || isPick(q)) ? q.promptEn : '');
-
-const PRAISE = ['כל הכבוד!', 'מעולה!', 'יפה מאוד!', 'בדיוק!', 'מצוין!', 'נהדר!', 'אלופים!', 'וואו, יפה!', 'תשובה מושלמת!', 'ככה בדיוק!'];
-const PRAISE_SUB = ['העברית שלך מתחזקת מפגישה לפגישה.', 'רואים שעבדת על המילים.', 'ממשיכים ככה!', 'זה בדיוק המונח.', 'איזו התקדמות!', 'מילה ששווה לזכור, וזכרת.'];
-const SOFT = ['כמעט!', 'לא נורא, לומדים!', 'קרוב!', 'זה בסדר, ממשיכים!', 'טעות היא חלק מהלמידה.'];
-const STREAK = { 3: 'שלוש ברצף!', 5: 'חמש ברצף! איזה רצף!', 8: 'שמונה ברצף! מדהים!', 10: 'עשר ברצף! אין עליך!' };
 
 let ME = null;
 let studentView = false;
@@ -269,7 +264,7 @@ async function studentHome() {
   app.innerHTML = `
     <div class="page">
       <div class="greet"><h1>שלום, ${bd(first(ME.name))} <span class="wave">👋</span></h1>
-        <p class="muted">${!visible.length ? '' : doneCount === visible.length ? 'סיימת את כל המבחנים. כל הכבוד!' : doneCount ? `סיימת ${doneCount} מתוך ${visible.length} מבחנים. ממשיכים!` : 'בכל שאלה תראו מיד אם צדקתם, עם הסבר קצר. בהצלחה!'}</p></div>
+        <p class="muted">${!visible.length ? '' : doneCount === visible.length ? 'סיימת את כל המבחנים. כל הכבוד!' : doneCount ? `סיימת ${doneCount} מתוך ${visible.length} מבחנים. ממשיכים!` : `עונים על השאלות, ו${h(SITE.teacher.split(' ')[0])} בודקת את התשובות. בהצלחה!`}</p></div>
       <div class="grid tests">
         ${visible.map((t) => {
           const s = bySub[t.id];
@@ -277,17 +272,17 @@ async function studentHome() {
           const n = t.questions?.length || 0;
           const a = s ? Object.values(s.answers || {}).filter(answered).length : 0;
           return `<a class="card test-card ${state}" href="#/${state === 'done' ? 'result' : 'test'}/${encodeURIComponent(t.id)}">
-            <div class="tc-top"><span class="chip ${state}">${state === 'new' ? 'חדש' : state === 'done' ? 'הושלם ✓' : `בתהליך · ${a}/${n}`}</span></div>
+            <div class="tc-top"><span class="chip ${state}">${state === 'new' ? 'חדש' : state === 'done' ? 'נשלח ✓' : `בתהליך · ${a}/${n}`}</span></div>
             <h3>${bd(t.title)}</h3><p class="muted">${bd(t.subtitle || '')}</p>
             ${state === 'progress' ? `<div class="bar thin"><i style="width:${(100 * a) / Math.max(1, n)}%"></i></div>` : ''}
-            <div class="tc-foot"><span class="muted">${n} שאלות</span><span class="go">${state === 'new' ? 'מתחילים' : state === 'done' ? 'לתוצאות' : 'ממשיכים'} ←</span></div>
+            <div class="tc-foot"><span class="muted">${n} שאלות</span><span class="go">${state === 'new' ? 'מתחילים' : state === 'done' ? 'התשובות שלי' : 'ממשיכים'} ←</span></div>
           </a>`;
         }).join('') || '<div class="card empty"><h3>אין עדיין מבחנים</h3><p class="muted">כשהמורה תוסיף מבחן, הוא יופיע כאן.</p></div>'}
       </div>
     </div>`;
 }
 
-const qLabel = (q) => (isPick(q) ? 'בחרו את המילה החסרה' : q.type === 'mc' ? 'בחרו את התרגום הנכון' : 'כתבו את המילה החסרה בעברית');
+const qLabel = (q) => (isPick(q) ? 'בחרו את המילה החסרה' : q.type === 'mc' ? 'בחרו את התרגום הנכון' : 'כתבו את המילה החסרה');
 
 function promptHtml(q, inputHtml = '') {
   const p = clean(q.prompt);
@@ -302,38 +297,25 @@ function promptHtml(q, inputHtml = '') {
 function answerText(q, v) {
   if (!answered(v)) return '<span class="muted">(אין תשובה)</span>';
   if (q.type === 'mc') return bd(q.options?.[v] ?? '?');
-  return `<bdi dir="rtl" lang="he">${h(clean(v))}</bdi>`;
+  return bd(clean(v));
 }
 function correctText(q, k) {
   if (!k) return '';
   if (q.type === 'mc') return k.correct != null ? bd(q.options?.[k.correct]) : '<span class="muted">לא הוגדרה</span>';
   return (k.accept || []).length ? `<bdi dir="rtl" lang="he">${h(k.accept[0])}</bdi>` : '<span class="muted">לא הוגדרה</span>';
 }
-// The same feedback in English, behind a button, for students who can't follow the Hebrew yet.
 // English text with Hebrew words inside: keep the line LTR and isolate each Hebrew run.
 const enText = (s) => h(s).replace(/[֐-׿][֐-׿\s\-'"׳״]*[֐-׿]|[֐-׿]/g, (m) => `<bdi dir="rtl" lang="he">${m}</bdi>`);
-function englishFeedback(q, k, ok, near) {
-  const head = ok ? 'Correct!' : near ? 'Almost! Just the spelling is a little different.' : 'Not quite.';
-  const answer = ok ? '' : `<p>The right answer: ${correctText(q, k)}</p>`;
-  return `<b>${head}</b>${answer}${k.explainEn ? `<p>${enText(k.explainEn)}</p>` : ''}`;
-}
-
-// Full sentence with the right word filled in, for the explanation box.
-function filledSentence(q, k) {
-  const p = clean(q.prompt);
-  const word = q.type === 'fill' ? k?.accept?.[0] : isPick(q) && k?.correct != null ? q.options?.[k.correct] : '';
-  if (!BLANK.test(p) || !word) return '';
-  const [a, ...rest] = p.split(BLANK);
-  return `<p class="filled" dir="rtl">${h(a)}<b>${h(word)}</b>${h(rest.join('______'))}</p>`;
-}
 
 // The strip a teacher sees while trying a test the way a student gets it.
 // slim = while answering, so the question itself stays at the top of a small screen.
 const tryBanner = (id, slim = false) => `<div class="try-banner ${slim ? 'slim' : ''}"><span><b>👀 ככה התלמידים רואים את המבחן</b>${slim ? '' : '<span>זה רק ניסיון שלך, כדי לראות ולהרגיש את המבחן. שום תשובה לא נשמרת ולא נספרת.</span>'}</span><a class="btn sm" href="#/t/board/${encodeURIComponent(id)}">${slim ? 'סיום ←' : 'סיום וחזרה לעמוד המבחן ←'}</a></div>`;
 
 // preview = the teacher tries the test exactly as a student gets it (also a hidden test). Nothing is saved.
+// Dalya checks every answer herself (2026-12-09): the student never sees right or wrong, she answers and moves on.
+// Answers may be written in Hebrew or in English letters (not every student has a Hebrew keyboard).
 async function takeTest(id, preview = false) {
-  const [test, key] = await Promise.all([S.getTest(id), S.getKey(id)]);
+  const test = await S.getTest(id);
   if (!test) throw new Error('המבחן לא נמצא.');
   const top = preview ? tryBanner(id) : '';
   let sub = preview ? null : await S.getMySubmission(id);
@@ -342,7 +324,8 @@ async function takeTest(id, preview = false) {
   const answers = { ...(sub?.answers || {}) };
   let i = qs.findIndex((q) => !answered(answers[q.id]));
   if (i < 0) i = qs.length;
-  let streak = 0;
+  const teacher = h(SITE.teacher.split(' ')[0]);
+  const hasFill = qs.some((q) => q.type === 'fill');
 
   if (!sub) {
     app.innerHTML = `
@@ -352,11 +335,11 @@ async function takeTest(id, preview = false) {
           <div class="paint p1"></div><div class="paint p2"></div>
           <h1>${bd(test.title)}</h1><p class="muted big">${bd(test.subtitle || '')}</p>
           ${test.instructions ? `<div class="instructions">${test.instructions.split('\n').map((l) => `<p>${bd(l)}</p>`).join('')}</div>` : ''}
-          <ul class="howto"><li><b>${qs.length}</b> שאלות, אחת בכל פעם</li><li>אחרי כל תשובה תראו מיד אם צדקתם, עם הסבר</li><li>כל תשובה נשמרת. אפשר לעצור ולהמשיך אחר כך</li></ul>
+          <ul class="howto"><li><b>${qs.length}</b> שאלות, אחת בכל פעם</li><li>עונים ועוברים לשאלה הבאה. ${teacher} בודקת את התשובות בעצמה ותגיד לך איך הלך</li>${hasFill ? '<li>במילה החסרה אפשר לכתוב בעברית או באותיות באנגלית. הכתיב לא חשוב</li>' : ''}<li>כל תשובה נשמרת. אפשר לעצור ולהמשיך אחר כך</li></ul>
           <button class="en-btn" id="enbtn" aria-expanded="false" dir="ltr" lang="en">Don't understand the Hebrew? Read the instructions in English</button>
           <div class="en-fb" id="enfb" dir="ltr" lang="en" hidden>
             ${test.instructionsEn ? test.instructionsEn.split('\n').map((l) => `<p>${enText(l)}</p>`).join('') : ''}
-            <ul><li><b>${qs.length}</b> questions, one at a time</li><li>After each answer you see right away if you were right, with an explanation</li><li>Every answer is saved. You can stop and continue later</li></ul>
+            <ul><li><b>${qs.length}</b> questions, one at a time</li><li>Answer and go on to the next question. ${h(SITE.teacherEn || 'Your teacher')} checks the answers herself and will tell you how you did</li>${hasFill ? '<li>For the missing word you can write in Hebrew or in English letters. Spelling does not matter</li>' : ''}<li>Every answer is saved. You can stop and continue later</li></ul>
           </div>
           <button class="btn primary big" id="start">יאללה, מתחילים ←</button>
         </div>
@@ -367,97 +350,58 @@ async function takeTest(id, preview = false) {
     window.scrollTo(0, 0);
   }
 
+  let chosen = null; // the option picked on a choice question, until "next" is pressed
   const draw = () => {
     if (i >= qs.length) return finish();
     const q = qs[i];
-    const dots = qs.map((qq, j) => {
-      const v = answers[qq.id];
-      const st = !answered(v) ? '' : gradeOne(qq, v) ? 'r' : 'w';
-      return `<span class="d ${st} ${j === i ? 'cur' : ''}"></span>`;
-    }).join('');
-    const input = q.type === 'fill' ? `<input class="blank" id="fill" dir="rtl" lang="he" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="…" aria-label="המילה החסרה">` : '';
+    chosen = null;
+    const dots = qs.map((qq, j) => `<span class="d ${answered(answers[qq.id]) ? 'a' : ''} ${j === i ? 'cur' : ''}"></span>`).join('');
+    const input = q.type === 'fill' ? `<input class="blank" id="fill" dir="auto" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="…" aria-label="המילה החסרה">` : '';
+    const last = i === qs.length - 1;
     app.innerHTML = `
       <div class="page narrow play">${preview ? tryBanner(id, true) : ''}
-        <div class="play-top">${preview ? '<span></span>' : '<a href="#/" class="back">→ יציאה (התשובות נשמרות)</a>'}<span class="streak ${streak >= 3 ? 'on' : ''}">🔥 ${streak}</span></div>
+        <div class="play-top">${preview ? '<span></span>' : '<a href="#/" class="back">→ יציאה (התשובות נשמרות)</a>'}<span class="qcount muted">${i + 1} / ${qs.length}</span></div>
         <div class="dots">${dots}</div>
         <div class="card qcard" data-type="${q.type}">
           <div class="qmeta"><span>שאלה ${i + 1} מתוך ${qs.length}</span><span class="qlabel">${qLabel(q)}</span></div>
           ${promptHtml(q, input)}
+          ${q.type === 'fill' ? '<p class="fill-hint muted small">אפשר לכתוב בעברית או באותיות באנגלית.</p><p class="fill-hint muted small" dir="ltr" lang="en">Hebrew or English letters are both fine.</p>' : ''}
           ${helpEn(q) ? `<button class="en-btn q-en" id="qenbtn" aria-expanded="false" dir="ltr" lang="en">Don't understand the sentence? Read it in English</button><div class="en-fb q-en-fb" id="qenfb" dir="ltr" lang="en" hidden><p>${enText(helpEn(q))}</p></div>` : ''}
-          ${q.type === 'mc' ? `<div class="opts">${(q.options || []).map((o, oi) => `<button class="opt" data-oi="${oi}"><span class="ol">${LETTERS[oi]}</span>${bd(o)}</button>`).join('')}</div>`
-            : '<div class="check-row"><button class="btn primary" id="check">בדיקה</button><span class="muted small">אפשר גם ללחוץ Enter</span></div>'}
-          <div id="fb"></div>
+          ${q.type === 'mc' ? `<div class="opts">${(q.options || []).map((o, oi) => `<button class="opt" data-oi="${oi}" aria-pressed="false"><span class="ol">${LETTERS[oi]}</span>${bd(o)}</button>`).join('')}</div>` : ''}
+          <div class="check-row"><button class="btn primary" id="next" ${q.type === 'mc' ? 'disabled' : ''}>${last ? 'סיום ושליחה ←' : 'לשאלה הבאה ←'}</button>${q.type === 'fill' ? '<span class="muted small">אפשר גם ללחוץ Enter</span>' : ''}</div>
         </div>
       </div>`;
     $('#qenbtn')?.addEventListener('click', () => { const en = $('#qenfb'); en.hidden = !en.hidden; $('#qenbtn').setAttribute('aria-expanded', String(!en.hidden)); });
-    if (q.type === 'mc') $$('.opt').forEach((b) => b.addEventListener('click', () => answer(Number(b.dataset.oi))));
+    if (q.type === 'mc') $$('.opt').forEach((b) => b.addEventListener('click', () => {
+      chosen = Number(b.dataset.oi);
+      $$('.opt').forEach((x) => { x.classList.toggle('sel', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+      $('#next').disabled = false;
+    }));
     else {
       const f = $('#fill');
       f.focus();
-      f.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); answer(f.value); } });
-      $('#check').addEventListener('click', () => answer(f.value));
+      f.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
     }
+    $('#next').addEventListener('click', next);
   };
 
-  function gradeOne(q, v) {
-    const k = key?.answers?.[q.id] || {};
-    return q.type === 'mc' ? Number(v) === Number(k.correct) : fillStatus(v, k.accept) === 'right';
-  }
-
   let busy = false;
-  async function answer(v) {
+  function next() {
     const q = qs[i];
     if (busy) return;
-    if (q.type === 'fill' && !clean(v)) { $('#fill').classList.add('shake'); setTimeout(() => $('#fill')?.classList.remove('shake'), 500); return; }
-    busy = true;
-    const value = q.type === 'mc' ? v : clean(v);
-    answers[q.id] = value;
-    const k = key?.answers?.[q.id] || {};
-    const ok = gradeOne(q, value);
-    const near = q.type === 'fill' && fillStatus(value, k.accept) === 'near';
-    streak = ok ? streak + 1 : 0;
-    if (!preview) S.saveAnswer(id, q.id, value).catch((e) => { console.warn(e); setTimeout(() => S.saveAnswer(id, q.id, value).catch(() => {}), 3000); });
-
-    if (q.type === 'mc') {
-      $$('.opt').forEach((b) => {
-        const oi = Number(b.dataset.oi);
-        b.disabled = true;
-        if (oi === Number(k.correct)) b.classList.add('right');
-        else if (oi === value) b.classList.add('wrong');
-        else b.classList.add('dim');
-      });
-    } else {
-      const f = $('#fill');
-      f.disabled = true;
-      f.classList.add(ok ? 'right' : 'wrong');
-      $('.check-row')?.remove();
+    const value = q.type === 'mc' ? chosen : clean($('#fill').value);
+    if (!answered(value)) {
+      if (q.type === 'fill') { $('#fill').classList.add('shake'); setTimeout(() => $('#fill')?.classList.remove('shake'), 500); $('#fill').focus(); }
+      return;
     }
-    $('.qcard').classList.add(ok ? 'is-right' : 'is-wrong');
-    $('.streak').textContent = `🔥 ${streak}`;
-    $('.streak').classList.toggle('on', streak >= 3);
-    const last = i === qs.length - 1;
-    $('#fb').innerHTML = `
-      <div class="feedback ${ok ? 'right' : 'wrong'}">
-        <div class="fb-head"><span class="fb-icon">${ok ? '✓' : '✗'}</span><div>
-          <b>${ok ? pick(PRAISE) : near ? 'כמעט! רק הכתיב קצת שונה.' : pick(SOFT)}</b>
-          ${ok ? `<span>${STREAK[streak] || pick(PRAISE_SUB)}</span>` : `<span>התשובה הנכונה: ${correctText(q, k)}</span>`}
-        </div></div>
-        ${filledSentence(q, k)}
-        ${k.explain ? `<p class="why"><span class="why-l">למה?</span> ${bd(k.explain)}</p>` : ''}
-        <button class="en-btn" id="enbtn" aria-expanded="false" dir="ltr" lang="en">Don't understand the Hebrew? Read the feedback in English</button>
-        <div class="en-fb" id="enfb" dir="ltr" lang="en" hidden>${englishFeedback(q, k, ok, near)}</div>
-        <button class="btn primary" id="next">${last ? 'לסיכום ←' : 'לשאלה הבאה ←'}</button>
-      </div>`;
-    if (ok && (STREAK[streak] || streak === qs.length)) confetti(60);
-    $('#next').focus();
-    // Ignore a click in the first moment, so the key or tap that answered can't also skip the feedback.
-    const shownAt = Date.now();
-    $('#next').addEventListener('click', () => { if (Date.now() - shownAt < 400) return; i++; busy = false; draw(); window.scrollTo(0, 0); });
-    $('#enbtn').addEventListener('click', () => { const en = $('#enfb'); en.hidden = !en.hidden; $('#enbtn').setAttribute('aria-expanded', String(!en.hidden)); });
+    busy = true;
+    answers[q.id] = value;
+    if (!preview) S.saveAnswer(id, q.id, value).catch((e) => { console.warn(e); setTimeout(() => S.saveAnswer(id, q.id, value).catch(() => {}), 3000); });
+    i++; busy = false; draw(); window.scrollTo(0, 0);
   }
 
   async function finish() {
-    if (preview) { window.scrollTo(0, 0); return resultPage(id, { test, key, sub: { id: '', answers, submitted: true, submittedAt: Date.now() } }); }
+    if (preview) { window.scrollTo(0, 0); return resultPage(id, { test, sub: { id: '', answers, submitted: true, submittedAt: Date.now() } }); }
     loading();
     try { await S.submit(id, answers); } catch (e) { console.warn(e); }
     location.hash = `#/result/${encodeURIComponent(id)}`;
@@ -471,51 +415,39 @@ function ring(p, size = 132) {
   return `<svg class="ring ${pctClass(p)}" viewBox="0 0 120 120" width="${size}" height="${size}" aria-label="${p}%"><circle cx="60" cy="60" r="${r}" class="track"/><circle cx="60" cy="60" r="${r}" class="val" stroke-dasharray="${(c * p) / 100} ${c}"/><text x="60" y="68" text-anchor="middle" direction="ltr">${p}%</text></svg>`;
 }
 
-function endMessage(pct) {
-  if (pct === 100) return ['מושלם! 100%', 'כל התשובות נכונות. ממש מרשים!'];
-  if (pct >= 85) return ['מצוין!', 'שליטה יפה מאוד במילים של היחידות האלה.'];
-  if (pct >= 70) return ['עבודה טובה מאוד!', 'רוב המילים כבר אצלך. עוד קצת חזרה ואתם שם.'];
-  if (pct >= 50) return ['יפה!', 'יש התקדמות. כדאי לעבור על המילים שלמטה.'];
-  return ['כל התחלה קשה, וזה בסדר גמור!', 'עברו על ההסברים למטה. בפעם הבאה זה יהיה קל יותר.'];
-}
-
+// The end of a test: a thank-you and the student's own answers, with no marks and no score.
+// Dalya checks the answers and tells each student herself. A second try only when she gives one (on the student's page).
 // pre = the end of a teacher's try-out: the answers come from memory, nothing was saved.
 async function resultPage(id, pre) {
-  const [test, sub, key] = pre ? [pre.test, pre.sub, pre.key] : await Promise.all([S.getTest(id), S.getMySubmission(id), S.getKey(id)]);
+  const [test, sub] = pre ? [pre.test, pre.sub] : await Promise.all([S.getTest(id), S.getMySubmission(id)]);
   if (!test) throw new Error('המבחן לא נמצא.');
   if (!sub?.submitted) { location.hash = `#/test/${encodeURIComponent(id)}`; return; }
-  const grade = pre ? null : await S.getMyGrade(id);
-  const g = gradeOf(test, key, sub, grade);
-  const myTries = [...(sub.attempts || []).filter((a) => a.submittedAt).map((a) => ({ pct: gradeOf(test, key, a, grade, true).pct })), { pct: g.pct }];
-  const [t1, t2] = endMessage(g.pct);
+  const teacher = h(SITE.teacher.split(' ')[0]);
   const fresh = Date.now() - (sub.submittedAt || 0) < 15000;
+  const qs = test.questions || [];
   app.innerHTML = `
     <div class="page narrow">${pre ? tryBanner(id) : '<a href="#/" class="back">→ המבחנים שלי</a>'}
-      <div class="card result-head">
+      <div class="card result-head sent">
         <div class="paint p1"></div><div class="paint p3"></div>
-        ${ring(g.pct)}
-        <div><p class="muted">${bd(test.title)} · ${bd(test.subtitle || '')}</p><h1>${t1}</h1>
-          <p class="big"><b>${g.score}</b> תשובות נכונות מתוך ${g.total}</p><p class="muted">${t2}</p></div>
+        <span class="sent-ic" aria-hidden="true">✉️</span>
+        <div><p class="muted">${bd(test.title)} · ${bd(test.subtitle || '')}</p><h1>תודה! התשובות נשלחו ל${teacher}</h1>
+          <p class="big">${teacher} תבדוק את התשובות ותגיד לך איך הלך.</p>
+          <p class="muted" dir="ltr" lang="en">Thank you! Your answers were sent to ${h(SITE.teacherEn || 'your teacher')}. She will check them and tell you how you did.</p></div>
       </div>
-      <h2 class="section">סיכום השאלות</h2>
-      ${g.rows.map((r, n) => `
-        <div class="card review ${r.final ? 'right' : 'wrong'}">
+      <h2 class="section">התשובות ששלחת</h2>
+      ${qs.map((q, n) => `
+        <div class="card review sent">
           <span class="qnum">${n + 1}</span>
           <div class="qbody">
-            ${asWord(r.q) ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
-            <div class="ans"><span class="lbl">התשובה שלך</span> ${answerText(r.q, r.given)} <span class="mark-${r.final ? 'r' : 'w'}">${r.final ? '✓' : '✗'}</span></div>
-            ${!r.final ? `<div class="ans"><span class="lbl">התשובה הנכונה</span> ${correctText(r.q, r.key)}</div>` : ''}
-            ${r.key?.explain ? `<p class="why sm">${bd(r.key.explain)}</p>` : ''}
-            ${r.key?.explainEn ? `<details class="en-more" dir="ltr" lang="en"><summary>Read the explanation in English</summary><p>${enText(r.key.explainEn)}</p></details>` : ''}
+            ${asWord(q) ? `<div class="word sm">${bd(clean(q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(q.prompt))}</p>`}
+            <div class="ans"><span class="lbl">התשובה שלך</span> ${answerText(q, sub.answers?.[q.id])}</div>
           </div>
         </div>`).join('')}
-      ${myTries.length > 1 ? `<p class="center-t muted">הציונים שלך במבחן הזה: ${triesText(myTries)}</p>` : ''}
-      <div class="center">${pre ? `<a class="btn primary" href="#/t/board/${encodeURIComponent(id)}">סיום וחזרה לעמוד המבחן</a>` : '<a class="btn primary" href="#/">חזרה למבחנים</a>'} <button class="btn" id="again">לעשות את המבחן שוב</button></div>
-      ${pre ? '<p class="center-t muted small">זה מה שהתלמידים רואים בסוף המבחן. התשובות שלך לא נשמרו.</p>' : `<p class="center-t muted small">אפשר לעשות את המבחן שוב כמה פעמים שרוצים. כל הציונים נשמרים, ו${h(SITE.teacher.split(' ')[0])} רואה את כולם.</p>
-      <p class="center-t muted small" dir="ltr" lang="en">You can take the test again as many times as you like. Every grade is saved, and ${h(SITE.teacherEn || 'your teacher')} sees all of them.</p>`}
+      <div class="center">${pre ? `<a class="btn primary" href="#/t/board/${encodeURIComponent(id)}">סיום וחזרה לעמוד המבחן</a> <button class="btn" id="again">לנסות שוב</button>` : '<a class="btn primary" href="#/">חזרה למבחנים</a>'}</div>
+      ${pre ? '<p class="center-t muted small">זה מה שהתלמידים רואים בסוף המבחן: בלי ציון ובלי נכון או טעות. התשובות שלך לא נשמרו.</p>' : ''}
     </div>`;
-  $('#again').addEventListener('click', async (e) => { if (pre) { window.scrollTo(0, 0); return takeTest(id, true); } e.currentTarget.disabled = true; await S.reopen(sub.id); location.hash = `#/test/${encodeURIComponent(id)}`; });
-  if (fresh && g.pct >= 50) confetti(g.pct >= 85 ? 160 : 90);
+  $('#again')?.addEventListener('click', () => { window.scrollTo(0, 0); takeTest(id, true); });
+  if (fresh) confetti(90);
 }
 
 // ---------- teacher ----------
@@ -693,6 +625,8 @@ async function dashboard() {
   const hard = a.perTest.flatMap((p) => p.qs.filter((q) => q.n >= 1).map((q) => ({ ...q, t: p.t }))).sort((x, y) => x.pct - y.pct).slice(0, 3);
   const shown = a.perTest.filter((p) => p.t.published).length;
   const answersN = a.perTest.reduce((n, p) => n + p.qs.reduce((m, q) => m + q.n, 0), 0);
+  // Answers the site could not decide (English letters, close spelling) that Dalya has not marked yet.
+  const toCheck = a.perTest.reduce((n, p) => n + p.graded.reduce((m, x) => m + x.g.toCheck, 0), 0);
   const howMany = (n) => (n === 1 ? 'תלמיד/ה אחד/ת' : `${n} תלמידים`);
   const levelHead = (l, n) => `<h3 class="lvl-h ${l}"><span>${LEVELS[l]}</span><small dir="ltr" lang="en">${LEVELS_EN[l]}</small><span class="muted lvl-n">${howMany(n)}</span></h3>`;
   // One line per test. The arrows move a test only among the tests of its own level.
@@ -701,7 +635,7 @@ async function dashboard() {
           <div class="tline">
             <label class="switch pub"><input type="checkbox" data-pub="${h(p.t.id)}" ${p.t.published ? 'checked' : ''}><i></i><span>${p.t.published ? 'גלוי לתלמידים' : 'מוסתר'}</span></label>
             <span class="tl-name"><b>${bd(p.t.title)}</b> <span class="muted">${bd(p.t.subtitle || '')}</span><small class="muted">${(p.t.questions || []).length} שאלות</small></span>
-            <span class="tl-num muted">${p.done.length}${p.pool.length ? ` מתוך ${p.pool.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b>` : ''}</span>
+            <span class="tl-num muted">${p.done.length}${p.pool.length ? ` מתוך ${p.pool.length}` : ''} סיימו${p.avg != null ? ` · ממוצע <b><bdi dir="ltr">${p.avg}%</bdi></b>` : ''}${(() => { const n = p.graded.reduce((m, x) => m + x.g.toCheck, 0); return n ? ` · <b class="tocheck-t">${n} לבדיקה שלך</b>` : ''; })()}</span>
             <span class="tl-act"><a class="btn sm try-btn" href="#/t/try/${encodeURIComponent(p.t.id)}">👀 לראות את המבחן כמו תלמיד/ה</a><a class="btn sm" href="#/t/board/${encodeURIComponent(p.t.id)}">תוצאות ותשובות</a><a class="btn sm" href="#/t/edit/${encodeURIComponent(p.t.id)}">עריכת השאלות</a><span class="order"><small class="muted">סדר</small><button class="btn xs" data-move="-1" data-i="${i}" title="להזיז למעלה" aria-label="להזיז למעלה" ${sameLevel(i, i - 1) ? '' : 'disabled'}>↑</button><button class="btn xs" data-move="1" data-i="${i}" title="להזיז למטה" aria-label="להזיז למטה" ${sameLevel(i, i + 1) ? '' : 'disabled'}>↓</button></span></span>
           </div>`;
   const testGroup = (l) => {
@@ -738,6 +672,11 @@ async function dashboard() {
   app.innerHTML = `
     <div class="page">
       <div class="greet"><h1>שלום, ${bd(first(ME.name))}</h1><p class="muted">כל מה שיש באתר נמצא כאן: המבחנים, התלמידים וכל התשובות. כל דבר אפשר לפתוח, לראות ולשנות.</p></div>
+      ${toCheck ? `<a class="card sect link-card tocheck-door" href="#/t/answers" id="go-look">
+        <span><h2>📝 ${toCheck === 1 ? 'תשובה אחת מחכה' : `${toCheck} תשובות מחכות`} לבדיקה שלך</h2>
+        <span class="muted">תשובות שנכתבו באותיות באנגלית או בכתיב קרוב. האתר לא יכול להחליט עליהן לבד. עד שמסמנים, הן נספרות כטעות.</span></span>
+        <span class="go">לבדיקה ←</span>
+      </a>` : ''}
       <a class="card help-door" href="#/t/help">
         <span class="hd-ic">💬</span>
         <span class="hd-t"><b>יש שאלה? רוצה לשנות משהו באתר? כותבים לעוזר, והוא עונה ומטפל.</b><small dir="ltr" lang="en">A question, or something you want changed? Write to the assistant.</small></span>
@@ -780,6 +719,7 @@ ${levelsHtml}
       </div>
     </div>`;
   rowLinks();
+  $('#go-look')?.addEventListener('click', () => { ansFilter.show = 'look'; ansFilter.student = ''; ansFilter.test = ''; });
   $$('[data-pub]').forEach((c) => c.addEventListener('change', async () => {
     const t = data.tests.find((x) => x.id === c.dataset.pub);
     c.disabled = true;
@@ -860,12 +800,12 @@ function givenTags(q) {
   const m = new Map();
   for (const x of q.rows) {
     const text = q.q.type === 'mc' ? q.q.options?.[x.r.given] ?? '?' : clean(x.r.given);
-    const e = m.get(text) || { text, ok: x.r.final, who: [] };
+    const e = m.get(text) || { text, ok: x.r.final, look: x.r.toCheck, who: [] };
     e.who.push(x.s.name);
     m.set(text, e);
   }
   return [...m.values()].sort((x, y) => y.ok - x.ok || y.who.length - x.who.length)
-    .map((e) => `<button class="tag ${e.ok ? 'r' : 'w'}" data-who="${h(e.who.join(', '))}" data-what="${h(e.text)}">${bd(e.text)} <b>${e.who.length}</b></button>`).join('');
+    .map((e) => `<button class="tag ${e.ok ? 'r' : e.look ? 'warn' : 'w'}" data-who="${h(e.who.join(', '))}" data-what="${h(e.text)}">${bd(e.text)} <b>${e.who.length}</b></button>`).join('');
 }
 
 // Everything about one test, on one page: the questions with the right answers, then every student's answers.
@@ -879,7 +819,7 @@ async function board(id) {
   const qs = test.questions || [];
   const rowsSorted = [...graded].sort((x, y) => (y.s.submitted - x.s.submitted) || y.g.score - x.g.score || String(x.s.name).localeCompare(String(y.s.name)));
   const ins = insightsFor({ perTest: [p] }, users);
-  const sym = { right: '✓', wrong: '✗', near: '≈', blank: '', check: '?' };
+  const sym = { right: '✓', wrong: '✗', near: '≈', latin: 'A', blank: '', check: '?' };
   const anyAnswers = p.qs.some((q) => q.n);
   const edit = `#/t/edit/${encodeURIComponent(id)}`;
 
@@ -906,13 +846,13 @@ async function board(id) {
         <div class="sect-h"><h2>השאלות והתשובות הנכונות</h2><span class="muted">ככה המבחן בנוי. כדי לשנות שאלה, תשובה או הסבר: <a href="${edit}">עריכת השאלות</a></span></div>
         ${test.instructions ? `<p class="tins"><span class="muted small">הוראות לתלמידים:</span> ${test.instructions.split('\n').map((l) => bd(l)).join(' ')}</p>` : ''}
         ${qs.length ? `<div class="table-wrap"><table class="atable classq qfull cards">
-          <thead><tr><th>#</th><th>השאלה והתשובה הנכונה</th><th>ההסבר שהתלמידים רואים</th>${anyAnswers ? '<th>כמה צדקו</th><th>מה ענו</th>' : ''}</tr></thead>
+          <thead><tr><th>#</th><th>השאלה והתשובה הנכונה</th><th>הסבר</th>${anyAnswers ? '<th>כמה צדקו</th><th>מה ענו</th>' : ''}</tr></thead>
           <tbody>${p.qs.map((q) => `<tr><td class="num muted" data-l="שאלה">${q.i + 1}</td>
             <td>${questionCell(q.q, q.key)}</td>
             <td class="expl" data-l="ההסבר">${q.key?.explain ? bd(q.key.explain) : '<span class="muted small">אין הסבר</span>'}</td>
             ${anyAnswers ? `<td class="qbar" data-l="כמה צדקו">${q.n ? `<span class="bt"><i class="${tone(q.pct)}" style="width:${q.pct ?? 0}%"></i></span><b><bdi dir="ltr">${q.pct}%</bdi></b> <small class="muted">${q.right}/${q.n}</small>` : '<span class="muted small">עוד לא ענו</span>'}</td>
             <td class="given" data-l="מה ענו">${givenTags(q)}</td>` : ''}</tr>`).join('')}</tbody></table></div>
-          ${anyAnswers ? '<p class="muted small">ב"מה ענו": ירוק = תשובה נכונה, אדום = טעות, והמספר = כמה תלמידים ענו כך. לחיצה על תשובה מראה מי ענה אותה.</p>' : '<p class="muted small">עוד אף תלמיד/ה לא ענה/תה על המבחן הזה. כשיענו, יופיע כאן ליד כל שאלה כמה צדקו ומה ענו.</p>'}`
+          ${anyAnswers ? '<p class="muted small">ב"מה ענו": ירוק = תשובה נכונה, אדום = טעות, כתום = מחכה לבדיקה שלך, והמספר = כמה תלמידים ענו כך. לחיצה על תשובה מראה מי ענה אותה.</p>' : '<p class="muted small">עוד אף תלמיד/ה לא ענה/תה על המבחן הזה. כשיענו, יופיע כאן ליד כל שאלה כמה צדקו ומה ענו.</p>'}`
           : `<p class="muted">אין עדיין שאלות במבחן הזה. <a href="${edit}">הוספת שאלות</a></p>`}
       </section>
 
@@ -923,14 +863,14 @@ async function board(id) {
             <thead><tr><th class="name">תלמיד/ה</th><th>ציון</th>${qs.map((q, n) => `<th title="${h(qWord(q, key?.answers?.[q.id]))}">${n + 1}</th>`).join('')}<th></th></tr></thead>
             <tbody>${rowsSorted.map(({ s, g, tries }) => `
               <tr class="${s.submitted ? '' : 'prog'}">
-                <td class="name"><a href="#/t/student/${encodeURIComponent(s.uid)}"><span class="avatar sm">${initials(s.name)}</span>${bd(s.name)}</a>${s.submitted ? `<small>${when(s.submittedAt)}</small>` : '<small class="chip progress">באמצע</small>'}${triesLine({ s, tries })}</td>
+                <td class="name"><a href="#/t/student/${encodeURIComponent(s.uid)}"><span class="avatar sm">${initials(s.name)}</span>${bd(s.name)}</a>${s.submitted ? `<small>${when(s.submittedAt)}</small>` : '<small class="chip progress">באמצע</small>'}${triesLine({ s, tries })}${g.toCheck ? `<small class="chip tocheck">${g.toCheck} לבדיקה שלך</small>` : ''}</td>
                 <td><span class="sc"><span class="meter sm"><i class="${pctClass(g.pct)}" style="width:${g.pct}%"></i></span><bdi dir="ltr">${g.score}/${g.total}</bdi></span></td>
                 ${g.rows.map((r) => `<td><button class="cell ${r.final ? 'right' : r.status} ${r.overridden ? 'ov' : ''}" data-s="${h(s.id)}" data-q="${r.q.id}" ${r.status === 'blank' ? 'disabled' : ''} aria-label="${r.final ? 'נכון' : r.status}">${r.overridden ? (r.final ? '✓' : '✗') : sym[r.final ? 'right' : r.status]}</button></td>`).join('')}
                 <td>${s.submitted && !s.retrying ? `<button class="btn ghost xs" data-reopen="${h(s.id)}" title="התשובות הקודמות נשמרות, והמבחן נפתח מההתחלה">ניסיון חוזר</button>` : ''}</td>
               </tr>`).join('')}</tbody>
           </table>
         </div>
-        <p class="legend muted small"><span class="cell right">✓</span> נכון <span class="cell wrong">✗</span> טעות <span class="cell near">≈</span> כתיב קרוב, כדאי לבדוק. לחיצה על משבצת מראה את התשובה, ושם אפשר לסמן אותה כנכונה או כטעות.</p>`
+        <p class="legend muted small"><span class="cell right">✓</span> נכון <span class="cell wrong">✗</span> טעות <span class="cell near">≈</span> כתיב קרוב <span class="cell latin">A</span> נכתב באותיות באנגלית. ≈ ו-A מחכים לבדיקה שלך (עד אז הם נספרים כטעות). לחיצה על משבצת מראה את התשובה, ושם אפשר לסמן אותה כנכונה או כטעות.</p>`
         : `<p class="muted">עוד אף תלמיד/ה לא התחיל/ה את המבחן הזה.${test.published ? '' : ' המבחן מוסתר: התלמידים יראו אותו רק אחרי שמדליקים את המתג למעלה.'}</p>`}
         ${rowsSorted.length && p.notStarted.length ? `<p class="small"><span class="muted">עוד לא התחילו:</span> ${p.notStarted.map((u) => bd(u.name)).join(', ')}</p>` : ''}
       </section>
@@ -960,7 +900,7 @@ async function board(id) {
       ${asWord(r.q) ? `<div class="word sm">${bd(clean(r.q.prompt))}</div>` : `<p class="sentence sm" dir="rtl">${h(clean(r.q.prompt))}</p>`}
       <div class="ans"><span class="lbl">תשובה</span> ${answerText(r.q, r.given)}</div>
       <div class="ans"><span class="lbl">התשובה הנכונה</span> ${correctText(r.q, r.key)}</div>
-      <p class="muted small">${r.overridden ? `סימנת את זה כ${r.final ? 'נכון' : 'טעות'}.` : r.status === 'near' ? 'קרוב לכתיב הנכון. ההחלטה שלך.' : 'נבדק אוטומטית.'}</p>`,
+      <p class="muted small">${r.overridden ? `סימנת את זה כ${r.final ? 'נכון' : 'טעות'}.` : r.status === 'near' ? 'קרוב לכתיב הנכון. ההחלטה שלך.' : r.status === 'latin' ? 'נכתב באותיות באנגלית. ההחלטה שלך.' : r.status === 'check' ? 'למבחן אין כאן תשובה נכונה. ההחלטה שלך.' : 'נבדק אוטומטית.'}</p>`,
       [{ label: 'לסמן כטעות', value: false }, { label: 'לסמן כנכון', value: true, cls: 'primary' }, ...(r.overridden ? [{ label: 'חזרה לבדיקה אוטומטית', value: null }] : [])]);
     if (v === undefined) return;
     setMark(s.id, id, r, v);
@@ -992,13 +932,16 @@ const markKey = (subId, r) => `${subId}|${r.q.id}`;
 function markBtn(subId, testId, r) {
   if (!answered(r.given)) return '';
   marks.set(markKey(subId, r), { subId, testId, r });
+  const btn = (to) => `<button class="btn xs mark-btn ${to === 'right' && r.toCheck ? 'primary' : ''}" data-mark="${to}" data-k="${h(markKey(subId, r))}">${to === 'auto' ? 'ביטול הסימון שלי' : to === 'wrong' ? 'לסמן כטעות' : 'לסמן כנכון'}</button>`;
+  // Waiting for Dalya: both choices, side by side.
+  if (r.toCheck) return btn('right') + ' ' + btn('wrong');
   const to = r.overridden ? 'auto' : r.final ? 'wrong' : 'right';
   return `<button class="btn xs mark-btn" data-mark="${to}" data-k="${h(markKey(subId, r))}">${to === 'auto' ? 'ביטול הסימון שלי' : to === 'wrong' ? 'לסמן כטעות' : 'לסמן כנכון'}</button>`;
 }
 const markText = (r) => {
   if (!answered(r.given)) return '<span class="muted small">לא ענה/תה</span>';
-  const base = r.final ? '<span class="mark-r">✓ נכון</span>' : '<span class="mark-w">✗ טעות</span>';
-  return base + (r.overridden ? '<small class="by-me">סימון שלך</small>' : r.status === 'near' ? '<small class="near-hint">כתיב קרוב, כדאי לבדוק</small>' : '');
+  const base = r.toCheck ? '<span class="mark-q">? לבדיקה שלך</span>' : r.final ? '<span class="mark-r">✓ נכון</span>' : '<span class="mark-w">✗ טעות</span>';
+  return base + (r.overridden ? '<small class="by-me">סימון שלך</small>' : r.toCheck ? `<small class="near-hint">${r.status === 'latin' ? 'נכתב באותיות באנגלית' : r.status === 'near' ? 'כתיב קרוב לתשובה הנכונה' : 'אין במבחן תשובה נכונה לשאלה הזאת'}</small>` : '');
 };
 function bindMarks() {
   $$('[data-mark]').forEach((b) => b.addEventListener('click', () => {
@@ -1141,7 +1084,7 @@ async function answersPage() {
   const people = [...new Map(all.map((o) => [o.x.s.uid, o.x.s.name])).entries()];
   if (ansFilter.student && !people.some(([id]) => id === ansFilter.student)) ansFilter.student = '';
   if (ansFilter.test && !a.perTest.some((p) => p.t.id === ansFilter.test)) ansFilter.test = '';
-  const rowsNow = () => all.filter((o) => (!ansFilter.student || o.x.s.uid === ansFilter.student) && (!ansFilter.test || o.p.t.id === ansFilter.test) && (ansFilter.show === 'all' || !o.r.final));
+  const rowsNow = () => all.filter((o) => (!ansFilter.student || o.x.s.uid === ansFilter.student) && (!ansFilter.test || o.p.t.id === ansFilter.test) && (ansFilter.show === 'all' || (ansFilter.show === 'look' ? o.r.toCheck : !o.r.final)));
 
   app.innerHTML = `<div class="page wide"><a href="#/" class="back">→ ראשי</a>
     <div class="greet"><h1>כל התשובות</h1><p class="muted">כל תשובה שכל תלמיד/ה נתן/ה, שורה אחרי שורה. כאן מופיע הניסיון שנספר לציון. ניסיונות קודמים נמצאים בעמוד של כל תלמיד/ה.</p></div>
@@ -1149,7 +1092,7 @@ async function answersPage() {
     <div class="card filters">
       <label>איזה תלמיד/ה<select id="f-student"><option value="">כל התלמידים</option>${people.map(([id, n]) => `<option value="${h(id)}" ${id === ansFilter.student ? 'selected' : ''}>${h(n)}</option>`).join('')}</select></label>
       <label>איזה מבחן<select id="f-test"><option value="">כל המבחנים</option>${a.perTest.map((p) => `<option value="${h(p.t.id)}" ${p.t.id === ansFilter.test ? 'selected' : ''}>${h(tName(p.t))}</option>`).join('')}</select></label>
-      <label>מה להראות<select id="f-show"><option value="all">את כל התשובות</option><option value="wrong" ${ansFilter.show === 'wrong' ? 'selected' : ''}>רק טעויות</option></select></label>
+      <label>מה להראות<select id="f-show"><option value="all">את כל התשובות</option><option value="look" ${ansFilter.show === 'look' ? 'selected' : ''}>רק מה שמחכה לבדיקה שלך</option><option value="wrong" ${ansFilter.show === 'wrong' ? 'selected' : ''}>רק טעויות</option></select></label>
       <button class="btn" id="a-csv">הורדה לאקסל</button>
     </div>
     <p class="muted" id="a-count"></p>
@@ -1163,7 +1106,7 @@ async function answersPage() {
     $('#a-count').textContent = rows.length === all.length ? `${all.length} תשובות` : `מוצגות ${rows.length} תשובות מתוך ${all.length}`;
     $('#a-table').innerHTML = !rows.length ? '<p class="empty-row">אין תשובות שמתאימות לבחירה הזאת.</p>' : `<table class="atable cards">
       <thead><tr><th>תלמיד/ה</th><th>מבחן</th><th>#</th><th>השאלה</th><th>מה ענה/תה</th><th>התשובה הנכונה</th><th>סימון</th><th></th></tr></thead>
-      <tbody>${rows.map(({ p, x, r, n }) => `<tr class="${r.final ? 'right' : 'wrong'}">
+      <tbody>${rows.map(({ p, x, r, n }) => `<tr class="${r.final ? 'right' : r.toCheck ? 'look' : 'wrong'}">
         <td class="who" data-l="תלמיד/ה"><a href="#/t/student/${encodeURIComponent(x.s.uid)}">${bd(x.s.name)}</a></td>
         <td data-l="מבחן">${bd(p.t.title)}${lvlChip(p.t)}${x.s.submitted ? '' : ' <small class="chip progress">באמצע</small>'}</td>
         <td class="num muted" data-l="שאלה">${n + 1}</td>
@@ -1178,7 +1121,7 @@ async function answersPage() {
   for (const [sel, k] of [['#f-student', 'student'], ['#f-test', 'test'], ['#f-show', 'show']]) $(sel).addEventListener('change', (e) => { ansFilter[k] = e.target.value; draw(); });
   $('#a-csv').addEventListener('click', () => {
     const head = ['תלמיד/ה', 'אימייל', 'מבחן', 'שאלה', 'השאלה', 'מה ענה/תה', 'התשובה הנכונה', 'סימון'];
-    const rows = rowsNow().map(({ p, x, r, n }) => [x.s.name, x.s.email, tName(p.t), n + 1, clean(r.q.prompt), answerPlain(r.q, r.given), correctPlain(r.q, r.key), r.final ? 'נכון' : 'טעות']);
+    const rows = rowsNow().map(({ p, x, r, n }) => [x.s.name, x.s.email, tName(p.t), n + 1, clean(r.q.prompt), answerPlain(r.q, r.given), correctPlain(r.q, r.key), r.toCheck ? 'לבדיקה' : r.final ? 'נכון' : 'טעות']);
     download(`כל התשובות ${new Date().toISOString().slice(0, 10)}.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   });
 }
@@ -1248,7 +1191,7 @@ async function editor(id) {
         <div class="greet row"><h1>${isNew ? (test._assistant ? 'המבחן שהעוזר הכין' : test._imported ? 'בדיקת המבחן המיובא' : 'מבחן חדש') : 'עריכת מבחן'}</h1>
           <div class="actions"><button class="btn primary" id="save">שמירה</button></div></div>
         ${test._assistant ? `<div class="note"><b>העוזר הכין את המבחן הזה.</b> הוא עוד לא נשמר: עוברים עליו, מתקנים מה שצריך, ולוחצים שמירה. הוא יישמר מוסתר, עד שמדליקים את המתג שלו.${test._missing ? ` <b>${test._missing === 1 ? 'לשאלה אחת' : `ל-${test._missing} שאלות`} אין עדיין תשובה נכונה</b> (מסומנות בכתום).` : ''}</div>` : ''}
-        ${test._imported ? `<div class="note">יובא מ-<bdi dir="ltr">Google Forms</bdi>. ${test._missing ? `<b>${test._missing === 1 ? 'לשאלה אחת' : `ל-${test._missing} שאלות`} אין עדיין תשובה נכונה</b> (מסומנות בכתום). הגדירו ושמרו.` : 'כל התשובות הנכונות עברו.'} כדאי להוסיף הסבר קצר לכל שאלה: התלמידים רואים אותו מיד אחרי שהם עונים.</div>` : ''}
+        ${test._imported ? `<div class="note">יובא מ-<bdi dir="ltr">Google Forms</bdi>. ${test._missing ? `<b>${test._missing === 1 ? 'לשאלה אחת' : `ל-${test._missing} שאלות`} אין עדיין תשובה נכונה</b> (מסומנות בכתום). הגדירו ושמרו.` : 'כל התשובות הנכונות עברו.'} אפשר להוסיף הסבר קצר לכל שאלה (לשימושך; התלמידים לא רואים נכון או טעות).</div>` : ''}
         <div class="card form">
           <label>שם המבחן<input id="t-title" dir="auto" value="${h(test.title)}" placeholder="Mini Assessment 4"></label>
           <label>כותרת משנה<input id="t-sub" dir="auto" value="${h(test.subtitle || '')}" placeholder="Units 10-12"></label>
@@ -1272,8 +1215,8 @@ async function editor(id) {
               <label>משפט (______ במקום המילה החסרה)<input data-f="prompt" dir="rtl" value="${h(clean(q.prompt))}" placeholder="המפגשים מתקיימים פעם בשבוע. זו ה______ של הטיפול."></label>
               <label>תשובות שמתקבלות (מופרדות בפסיק)<input data-f="accept" dir="rtl" value="${h((k.accept || []).join(', '))}" placeholder="תדירות"></label>`}
             ${q.type === 'fill' || isPick(q) ? `<label>המשפט באנגלית (לא חובה. מופיע לפני התשובה, רק אם התלמיד/ה לוחץ/ת על כפתור העזרה)<input data-f="promptEn" dir="ltr" value="${h(q.promptEn || '')}" placeholder="We meet once a week. This is the ______."></label>` : ''}
-            <label>הסבר (מופיע לתלמיד/ה מיד אחרי התשובה)<textarea data-f="explain" dir="rtl" rows="2" placeholder="תדירות = frequency: כמה פעמים נפגשים.">${h(k.explain || '')}</textarea></label>
-            <label>הסבר באנגלית (מופיע רק אם התלמיד/ה לוחץ/ת על הכפתור)<textarea data-f="explainEn" dir="ltr" rows="2" placeholder="The answer is תדירות = frequency: how often you meet.">${h(k.explainEn || '')}</textarea></label>
+            <label>הסבר (לשימושך. התלמידים לא רואים אותו)<textarea data-f="explain" dir="rtl" rows="2" placeholder="תדירות = frequency: כמה פעמים נפגשים.">${h(k.explain || '')}</textarea></label>
+            <label>הסבר באנגלית (לשימושך)<textarea data-f="explainEn" dir="ltr" rows="2" placeholder="The answer is תדירות = frequency: how often you meet.">${h(k.explainEn || '')}</textarea></label>
           </div>`;
         }).join('')}</div>
         <div class="add-row"><button class="btn" data-add="mc">+ בחירה מרובה (תרגום)</button><button class="btn" data-add="pick">+ בחירת המילה החסרה</button><button class="btn" data-add="fill">+ כתיבת המילה החסרה</button></div>

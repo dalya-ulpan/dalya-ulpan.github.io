@@ -1,6 +1,7 @@
 // Grading and stats. Pure functions, shared by the student and teacher views.
 
 const NIQQUD = /[֑-ׇ]/g;
+const HEB = /[\u05d0-\u05ea]/;
 const MARKS = /[‎‏‪-‮⁦-⁩]/g;
 
 export function clean(s) {
@@ -51,13 +52,16 @@ export function fillStatus(answer, accept) {
     if (a === k || squash(a) === squash(k)) return 'right';
     for (const p of PREFIXES) if (a === p + k || squash(a) === p + squash(k)) return 'right';
   }
+  // Written in English letters (no Hebrew keyboard, 2026-12-09): the site can't judge it, Dalya does.
+  if (!HEB.test(a) && ok.some((k) => HEB.test(k))) return 'latin';
   // Close but not exact: flag for the teacher instead of failing silently.
   for (const k of ok) if (lev(squash(a), squash(k)) <= (k.length > 4 ? 2 : 1)) return 'near';
   return 'wrong';
 }
 
-// status per question: right | wrong | near | blank | check (no key)
-// final: true/false after teacher overrides (near and check count as wrong until marked)
+// status per question: right | wrong | near (close spelling) | latin (written in English letters) | blank | check (no key)
+// final: true/false after teacher overrides (near, latin and check count as wrong until marked)
+// toCheck: the site could not decide, and Dalya has not marked it yet
 export function gradeSubmission(test, key, sub, overrides = {}) {
   const answers = sub?.answers || {};
   const rows = (test?.questions || []).map((q) => {
@@ -73,11 +77,12 @@ export function gradeSubmission(test, key, sub, overrides = {}) {
     }
     const ov = overrides[q.id];
     const final = ov === true || ov === false ? ov : status === 'right';
-    return { q, given, status, final, overridden: ov === true || ov === false, key: k };
+    const overridden = ov === true || ov === false;
+    return { q, given, status, final, overridden, toCheck: !overridden && ['near', 'latin', 'check'].includes(status) && given !== undefined && given !== null && given !== '', key: k };
   });
   const score = rows.filter((r) => r.final).length;
   const total = rows.length;
-  return { rows, score, total, pct: total ? Math.round((100 * score) / total) : 0 };
+  return { rows, score, total, pct: total ? Math.round((100 * score) / total) : 0, toCheck: rows.filter((r) => r.toCheck).length };
 }
 
 export function questionStats(test, key, subs, gradesById = {}) {

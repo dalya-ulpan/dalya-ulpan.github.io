@@ -656,3 +656,21 @@ nav a:only-child { flex: 0 0 auto; }
 .q-en { margin: -8px 0 12px; }
 .q-en-fb { background: var(--paper); margin: 0 0 14px; }
 .add-row { flex-wrap: wrap; }
+
+/* 2026-12-09: Dalya checks the answers herself. The student only picks and moves on. */
+.opt.sel { border-color: var(--terra); background: #fff1e6; box-shadow: 0 0 0 3px rgba(217, 116, 79, .18); }
+.opt.sel .ol { background: var(--terra); color: #fff; }
+.dots .d.a { background: #e9c7b5; }
+.qcount { font-weight: 700; }
+.fill-hint { margin: -4px 0 8px; }
+.qcard .check-row { margin-top: 16px; }
+.result-head.sent { align-items: flex-start; }
+.sent-ic { font-size: 54px; line-height: 1; position: relative; }
+.review.sent { border-inline-start-color: var(--line); }
+.cell.latin { background: #e8eef8; color: var(--sky); font-weight: 700; }
+.chip.tocheck { background: #fdf0d5; color: #9a6a12; display: inline-block; margin-top: 4px; }
+.tocheck-t { color: #9a6a12; }
+.tocheck-door { border: 2px solid #f0c674; background: #fffaf0; }
+.atable tr.look td { background: #fffaf0; }
+@media (max-width: 860px) { table.cards tr.look { border-inline-start: 5px solid #f0c674; background: #fffaf0; } }
+.mark-q { color: #9a6a12; font-weight: 700; }
