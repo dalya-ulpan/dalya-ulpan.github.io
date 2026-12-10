@@ -37,7 +37,11 @@ export function onUser(cb) {
     me = { uid: u.uid, email: (u.email || '').toLowerCase(), name: u.displayName || u.email, photo: u.photoURL || '' };
     me.teacher = OWNERS.includes(me.email);
     // The full name the student typed once; Google's name is often a nickname or a first name only.
-    try { me.fullName = (await getDoc(doc(db, 'users', me.uid))).data()?.fullName || ''; } catch { me.fullName = ''; }
+    let mine = {};
+    try { mine = (await getDoc(doc(db, 'users', me.uid))).data() || {}; } catch {}
+    me.fullName = mine.fullName || '';
+    // An admin's practice student: which level she is on (the admin picks it in the practice-student bar).
+    me.mockLevel = mine.mockLevel === 'easy' ? 'easy' : 'regular';
     if (me.fullName) me.name = me.fullName;
     // Which set of tests this student gets. Only students the teacher put on the easier list have a record.
     me.level = 'regular';
@@ -150,6 +154,24 @@ export async function reopen(subId) {
     answers: {}, submitted: false, submittedAt: null, startedAt: serverTimestamp(),
   });
 }
+// ---- an admin's practice student (2026-12-10) ----
+// The admin takes the tests as a student under her own account; the board shows her as a practice student.
+export async function setMockLevel(level) {
+  await setDoc(doc(db, 'users', me.uid), { mockLevel: level }, { merge: true });
+  me.mockLevel = level;
+}
+// Start over: deletes the practice student's answers and Dalya's marks on them. Only the admin's own records
+// (firestore.rules lets an admin delete only submissions under her own account), never a real student's.
+export async function resetMine() {
+  if (!me.teacher) throw new Error('only for the admins');
+  const mine = (await getDocs(query(collection(db, 'submissions'), where('uid', '==', me.uid)))).docs;
+  for (const d of mine) {
+    await deleteDoc(doc(db, 'grades', d.id));
+    await deleteDoc(d.ref);
+  }
+  return mine.length;
+}
+
 // Who is on the easier level: { key: { level, email } }. A student with no record is on the regular level.
 export async function listLevels() {
   const out = {};

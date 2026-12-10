@@ -50,9 +50,11 @@ const helpEn = (q) => (q.promptEn && (q.type === 'fill' || isPick(q)) ? q.prompt
 let ME = null;
 let studentView = false;
 try { studentView = sessionStorage.getItem('ulpan.sv') === '1'; } catch {}
-// In the sample-student view the teacher chooses which level to look at.
+// Practice student (2026-12-10, Ariel): an admin takes the tests herself, exactly as a student, under her own account.
+// Her answers are saved and show on the board as "תלמידה לדוגמה", so she can check and mark them like any student's;
+// they never count in the class numbers. "Start over" deletes them all. She picks the level her practice student is on.
 let svLevel = 'regular';
-try { svLevel = sessionStorage.getItem('ulpan.svl') === 'easy' ? 'easy' : 'regular'; } catch {}
+const MOCK = 'תלמידה לדוגמה';
 const myLevel = () => (ME?.teacher ? svLevel : ME?.level === 'easy' ? 'easy' : 'regular');
 function setStudentView(on) {
   studentView = on;
@@ -142,7 +144,7 @@ function header() {
     <a class="brand" href="#/"><span class="mark">א</span><span><b>${h(SITE.name)}</b><small>${h(SITE.tagline)}</small></span></a>
     ${ME ? `<nav>${nav.map(([href, he, en]) => `<a href="${href}" class="${(href === '#/' ? r === '' || r === '#/' : r.startsWith(href)) ? 'on' : ''}">${two(he, en)}</a>`).join('')}</nav>
     <div class="who">
-      ${ME.teacher && !studentView ? `<button class="btn sm mock-btn two" id="swap">${two('🎒 כניסה כתלמידה', 'View as a student')}</button>` : ''}
+      ${ME.teacher && !studentView ? `<button class="btn sm mock-btn two" id="swap">${two('🎒 כניסה כתלמידה לדוגמה', 'Practice student')}</button>` : ''}
       <span class="avatar" title="${h(ME.email)}">${ME.photo ? `<img src="${h(ME.photo)}" alt="" referrerpolicy="no-referrer">` : initials(ME.name)}</span>
       <button class="btn ghost sm two" id="out">${two('יציאה', 'Sign out')}</button>
     </div>` : ''}
@@ -150,28 +152,33 @@ function header() {
   $('.sv-banner')?.remove();
   if (ME?.teacher && studentView) {
     $('#top').insertAdjacentHTML('afterend', `<div class="sv-banner">
-      <span class="sv-txt"><b>🎒 את במצב תלמידה לדוגמה</b><span>ככה התלמידים רואים את האתר. התשובות שלך לא נספרות בלוח.</span></span>
-      <span class="sv-lvl"><span>איזו רמה לראות:</span>${['regular', 'easy'].map((l) => `<button class="btn sm ${svLevel === l ? 'on' : ''}" data-svl="${l}" aria-pressed="${svLevel === l}">${LEVELS[l]}</button>`).join('')}</span>
-      <span class="sv-act"><button class="btn sm" id="svreset">איפוס התשובות שלי</button><button class="btn sm primary" id="svback">חזרה ללוח המורה ←</button></span>
+      <span class="sv-txt"><b>🎒 את במצב תלמידה לדוגמה</b><span>ככה התלמידים רואים את האתר. התשובות שלך נשמרות ומופיעות בלוח בשם "${MOCK}", כדי שתוכלי לבדוק ולסמן אותן כמו של כל תלמידה. הן לא נספרות בממוצעים.</span></span>
+      <span class="sv-lvl"><span>באיזו רמה התלמידה לדוגמה:</span>${['regular', 'easy'].map((l) => `<button class="btn sm ${svLevel === l ? 'on' : ''}" data-svl="${l}" aria-pressed="${svLevel === l}">${LEVELS[l]}</button>`).join('')}</span>
+      <span class="sv-act"><button class="btn sm" id="svreset">🔄 איפוס: להתחיל הכל מחדש</button><button class="btn sm primary" id="svback">חזרה ללוח המורה ←</button></span>
     </div>`);
     $('#svback').addEventListener('click', () => setStudentView(false));
-    $$('[data-svl]').forEach((b) => b.addEventListener('click', () => {
+    $$('[data-svl]').forEach((b) => b.addEventListener('click', async () => {
+      if (b.dataset.svl === svLevel) return;
       svLevel = b.dataset.svl;
-      try { sessionStorage.setItem('ulpan.svl', svLevel); } catch {}
+      try { await S.setMockLevel(svLevel); } catch (e) { toast('לא נשמר: ' + e.message, 'bad'); }
+      toast(`התלמידה לדוגמה עכשיו ב${LEVELS[svLevel]}`);
       location.hash = '#/';
       route();
     }));
-    $('#svreset').addEventListener('click', async () => {
-      const mine = await S.listMySubmissions();
-      for (const s of mine) if (s.submitted || Object.keys(s.answers || {}).length) await S.reopen(s.id);
-      toast('התשובות אופסו. אפשר להתחיל הכל מההתחלה.');
-      location.hash = '#/';
-      route();
-    });
+    $('#svreset').addEventListener('click', resetMock);
   }
   if (DEMO && !$('.demo-tag')) document.body.insertAdjacentHTML('beforeend', '<span class="demo-tag">תצוגה מקדימה</span>');
   $('#out')?.addEventListener('click', () => S.signOutUser());
   $('#swap')?.addEventListener('click', () => setStudentView(true));
+}
+
+// Start over: every answer of the practice student, and every mark Dalya gave them, is deleted. Real students are never touched.
+async function resetMock() {
+  if (!(await modal(`<h2>להתחיל הכל מחדש?</h2><p>כל התשובות של התלמידה לדוגמה, והסימונים שנתת להן, יימחקו. כל המבחנים יחזרו להיות חדשים, ואפשר לעשות אותם שוב מההתחלה.</p><p class="muted small">זה נוגע רק בתלמידה לדוגמה שלך. התלמידים האמיתיים לא מושפעים בכלל.</p>`,
+    [{ label: 'ביטול', value: false }, { label: '🔄 כן, להתחיל מחדש', value: true, cls: 'primary' }]))) return;
+  try { await S.resetMine(); toast('הכל נמחק. התלמידה לדוגמה מתחילה מההתחלה.'); }
+  catch (e) { toast('לא נמחק: ' + e.message, 'bad'); }
+  if (location.hash === '#/' || location.hash === '') route(); else location.hash = '#/';
 }
 
 function signInPage() {
@@ -258,8 +265,9 @@ function namePage() {
 async function studentHome() {
   const [tests, subs] = await Promise.all([S.listTests(), S.listMySubmissions()]);
   const bySub = Object.fromEntries(subs.map((s) => [s.testId, s]));
-  // Each student gets only the tests of her own level.
-  const visible = tests.filter((t) => t.published && !t.archived && levelOf(t) === myLevel());
+  // Each student gets only the tests of her own level. An admin's practice student also gets the hidden ones (marked),
+  // so Dalya can try a test before she releases it.
+  const visible = tests.filter((t) => (t.published || ME.teacher) && !t.archived && levelOf(t) === myLevel());
   const doneCount = visible.filter((t) => bySub[t.id]?.submitted).length;
   app.innerHTML = `
     <div class="page">
@@ -272,7 +280,7 @@ async function studentHome() {
           const n = t.questions?.length || 0;
           const a = s ? Object.values(s.answers || {}).filter(answered).length : 0;
           return `<a class="card test-card ${state}" href="#/${state === 'done' ? 'result' : 'test'}/${encodeURIComponent(t.id)}">
-            <div class="tc-top"><span class="chip ${state}">${state === 'new' ? 'חדש' : state === 'done' ? 'נשלח ✓' : `בתהליך · ${a}/${n}`}</span></div>
+            <div class="tc-top"><span class="chip ${state}">${state === 'new' ? 'חדש' : state === 'done' ? 'נשלח ✓' : `בתהליך · ${a}/${n}`}</span>${t.published ? '' : '<span class="chip hidden-t">🔒 מוסתר מהתלמידים. רק את רואה אותו</span>'}</div>
             <h3>${bd(t.title)}</h3><p class="muted">${bd(t.subtitle || '')}</p>
             ${state === 'progress' ? `<div class="bar thin"><i style="width:${(100 * a) / Math.max(1, n)}%"></i></div>` : ''}
             <div class="tc-foot"><span class="muted">${n} שאלות</span><span class="go">${state === 'new' ? 'מתחילים' : state === 'done' ? 'התשובות שלי' : 'ממשיכים'} ←</span></div>
@@ -481,11 +489,21 @@ async function loadAll() {
     u.level = levels[levelKey(u.email)]?.level === 'easy' ? 'easy' : 'regular';
   }
   const names = Object.fromEntries(users.map((u) => [u.id, u.name]));
-  // Teachers' own tries (student view) and removed students stay out of the class numbers.
   const students = users.filter((u) => !tEmails.has(u.email));
   const gone = new Set(students.filter((u) => u.hidden).map((u) => u.id));
-  const subs = allSubs.filter((s) => !tEmails.has(s.email) && !gone.has(s.uid)).map((s) => ({ ...s, name: names[s.uid] || s.name }));
-  return { tests, subs, grades, users: students.filter((u) => !u.hidden), removed: students.filter((u) => u.hidden), keys, levels };
+  // An admin's own answers belong to her practice student: listed like a student (mock), never in the class numbers.
+  const adminSubs = allSubs.filter((s) => tEmails.has(s.email));
+  const mocks = [...new Set(adminSubs.map((s) => s.uid))].map((id) => {
+    const u = users.find((x) => x.id === id) || { email: adminSubs.find((s) => s.uid === id).email };
+    const who = first(u.googleName || u.name || u.email);
+    return { ...u, id, mock: true, name: `${MOCK} (${who})`, photo: '', note: '', hidden: false, level: u.mockLevel === 'easy' ? 'easy' : 'regular' };
+  });
+  const mockName = Object.fromEntries(mocks.map((u) => [u.id, u.name]));
+  const subs = [
+    ...allSubs.filter((s) => !tEmails.has(s.email) && !gone.has(s.uid)).map((s) => ({ ...s, name: names[s.uid] || s.name })),
+    ...adminSubs.map((s) => ({ ...s, mock: true, name: mockName[s.uid] })),
+  ];
+  return { tests, subs, grades, users: [...students.filter((u) => !u.hidden), ...mocks], removed: students.filter((u) => u.hidden), keys, levels };
 }
 
 const millis = (v) => (v?.toMillis ? v.toMillis() : v?.seconds ? v.seconds * 1000 : v || null);
@@ -510,8 +528,8 @@ function analyze({ tests, subs, grades, users, keys }) {
   const live = tests.filter((t) => !t.archived).sort((x, y) => (levelOf(x) === 'easy') - (levelOf(y) === 'easy'));
   const perTest = live.map((t) => {
     const key = keys[t.id];
-    // The students this test is meant for: the ones on its level.
-    const pool = users.filter((u) => u.level === levelOf(t));
+    // The students this test is meant for: the ones on its level (a practice student is never counted).
+    const pool = users.filter((u) => !u.mock && u.level === levelOf(t));
     const ts = subs.filter((s) => s.testId === t.id);
     const graded = ts.map((s) => {
       // Every finished try, oldest first. While a student redoes the test, the last finished try still counts.
@@ -527,16 +545,19 @@ function analyze({ tests, subs, grades, users, keys }) {
       if (s.submitted) tries.push({ pct: g.pct, at: s.submittedAt });
       return { s, g, tries };
     });
-    const done = graded.filter((x) => x.s.submitted);
+    // graded: everyone, practice student included (Dalya checks her answers like anyone's).
+    // real: the class only. Every number (done, average, per-question %) comes from real.
+    const real = graded.filter((x) => !x.s.mock);
+    const done = real.filter((x) => x.s.submitted);
     const scores = done.map((x) => x.g.pct);
     const started = new Set(ts.map((s) => s.uid));
     // Per question, every answer counts once given (answers are final), including tests still in progress.
     const qs = (t.questions || []).map((q, i) => {
-      const rows = graded.map((x) => ({ s: x.s, r: x.g.rows[i] })).filter((x) => x.r.status !== 'blank');
+      const rows = real.map((x) => ({ s: x.s, r: x.g.rows[i] })).filter((x) => x.r.status !== 'blank');
       const right = rows.filter((x) => x.r.final).length;
       return { q, i, key: key?.answers?.[q.id], word: qWord(q, key?.answers?.[q.id]), n: rows.length, right, pct: rows.length ? Math.round((100 * right) / rows.length) : null, rows };
     });
-    return { t, key, graded, done, scores, avg: avgOf(scores), median: medianOf(scores), inProgress: graded.length - done.length, pool, notStarted: pool.filter((u) => !started.has(u.id)), qs };
+    return { t, key, graded, done, scores, avg: avgOf(scores), median: medianOf(scores), inProgress: real.length - done.length, pool, notStarted: pool.filter((u) => !started.has(u.id)), qs };
   });
   return { live, perTest, archived: tests.filter((t) => t.archived) };
 }
@@ -600,15 +621,15 @@ function studentRows(data, a, level) {
     const mine = a.perTest.filter((p) => levelOf(p.t) === level).map((p) => ({ p, x: p.graded.find((x) => x.s.uid === u.id) }));
     const pcts = mine.filter((m) => m.x?.s.submitted).map((m) => m.x.g.pct);
     return { u, mine, avg: avgOf(pcts) };
-  }).sort((x, y) => String(x.u.name).localeCompare(String(y.u.name), 'he'));
+  }).sort((x, y) => (!!x.u.mock - !!y.u.mock) || String(x.u.name).localeCompare(String(y.u.name), 'he'));
 }
 
 function studentsTable(rows, tests) {
   if (!rows.length) return '<p class="muted">עוד אין תלמידים. כשתלמיד/ה ייכנס/תיכנס לאתר עם <bdi dir="ltr">Gmail</bdi>, השם יופיע כאן לבד.</p>';
   return `<div class="table-wrap"><table class="stable cards">
     <thead><tr><th class="name">שם</th>${tests.map((p) => `<th>${bd(p.t.title)}</th>`).join('')}<th>ממוצע</th><th>נכנס/ה לאחרונה</th><th></th></tr></thead>
-    <tbody>${rows.map(({ u, mine, avg }) => `<tr class="go-row" data-href="#/t/student/${encodeURIComponent(u.id)}">
-      <td class="name"><a href="#/t/student/${encodeURIComponent(u.id)}"><span class="avatar sm">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : initials(u.name)}</span><span><b>${bd(u.name)}</b><small><bdi dir="ltr">${h(u.email)}</bdi></small></span></a></td>
+    <tbody>${rows.map(({ u, mine, avg }) => `<tr class="go-row ${u.mock ? 'mock-row' : ''}" data-href="#/t/student/${encodeURIComponent(u.id)}">
+      <td class="name"><a href="#/t/student/${encodeURIComponent(u.id)}"><span class="avatar sm">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : (u.mock ? '🎒' : initials(u.name))}</span><span><b>${bd(u.name)}</b><small>${u.mock ? 'לא נספרת בממוצעים' : `<bdi dir="ltr">${h(u.email)}</bdi>`}</small></span></a></td>
       ${mine.map(({ p, x }) => `<td data-l="${h(p.t.title)}">${!x ? '<span class="muted small">לא התחיל/ה</span>' : x.s.submitted ? `<span class="score ${pctClass(x.g.pct)}"><bdi dir="ltr">${x.g.score}/${x.g.total}</bdi></span>${x.tries.length > 1 ? `<small class="tries">${x.tries.length} ניסיונות</small>` : ''}${x.s.retrying ? '<small class="chip progress">עושה שוב</small>' : ''}` : '<span class="chip progress">באמצע</span>'}</td>`).join('')}
       <td data-l="ממוצע"><b><bdi dir="ltr">${avg != null ? avg + '%' : '–'}</bdi></b></td>
       <td data-l="נכנס/ה לאחרונה"><span class="muted small">${u.lastSeen ? when(u.lastSeen) : '–'}</span></td>
@@ -620,7 +641,9 @@ const rowLinks = () => $$('.go-row').forEach((r) => r.addEventListener('click', 
 async function dashboard() {
   const data = await loadAll();
   const a = analyze(data);
-  const { users, keys, removed } = data;
+  const { keys, removed } = data;
+  // The class only; the practice student is listed in the tables but never counted.
+  const users = data.users.filter((u) => !u.mock);
   const allScores = a.perTest.flatMap((p) => p.scores);
   const hard = a.perTest.flatMap((p) => p.qs.filter((q) => q.n >= 1).map((q) => ({ ...q, t: p.t }))).sort((x, y) => x.pct - y.pct).slice(0, 3);
   const shown = a.perTest.filter((p) => p.t.published).length;
@@ -644,9 +667,9 @@ async function dashboard() {
         <div class="tests-list">${rows.map(([p, i]) => testLine(p, i)).join('') || '<p class="muted">אין עדיין מבחנים ברמה הזאת. כשיוצרים או עורכים מבחן, בוחרים לאיזו רמה הוא שייך.</p>'}</div>`;
   };
   // The students, one table per level: each table shows only the tests of that level.
-  const studentsHtml = !users.length ? studentsTable([], []) : ['regular', 'easy'].map((l) => {
+  const studentsHtml = !data.users.length ? studentsTable([], []) : ['regular', 'easy'].map((l) => {
     const rows = studentRows(data, a, l);
-    return `${levelHead(l, rows.length)}
+    return `${levelHead(l, rows.filter((r) => !r.u.mock).length)}
         ${rows.length ? studentsTable(rows, a.perTest.filter((p) => levelOf(p.t) === l)) : `<p class="muted">${l === 'easy' ? 'עוד אין תלמידים ברמה הקלה. מוסיפים אותם כאן למטה, ב"מי ברמה הקלה".' : 'אין תלמידים ברמה הרגילה.'}</p>`}`;
   }).join('');
   // The easier-level list: every address on it, whether that student has signed in yet or not.
@@ -677,6 +700,11 @@ async function dashboard() {
         <span class="muted">תשובות שנכתבו באותיות באנגלית או בכתיב קרוב. האתר לא יכול להחליט עליהן לבד. עד שמסמנים, הן נספרות כטעות.</span></span>
         <span class="go">לבדיקה ←</span>
       </a>` : ''}
+      <div class="card help-door mock-door">
+        <span class="hd-ic">🎒</span>
+        <span class="hd-t"><b>תלמידה לדוגמה: לעשות את המבחנים בעצמך, בדיוק כמו תלמידה.</b><span class="muted small">התשובות שלך נשמרות ומופיעות כאן בלוח בשם "${MOCK}", ואפשר לבדוק ולסמן אותן כמו של כל תלמידה. הן לא נספרות בממוצעים. מבחן מוסתר אפשר לנסות לפני ששחררת אותו. כפתור "איפוס" מוחק הכל, ומתחילים מחדש.</span><small dir="ltr" lang="en">Take the tests yourself as a practice student. Reset any time.</small></span>
+        <span class="mock-acts"><button class="btn primary" id="mock-in">🎒 כניסה כתלמידה לדוגמה ←</button>${data.users.some((u) => u.mock && u.id === ME.uid) ? '<button class="btn sm" id="mock-reset">🔄 איפוס</button>' : ''}</span>
+      </div>
       <a class="card help-door" href="#/t/help">
         <span class="hd-ic">💬</span>
         <span class="hd-t"><b>יש שאלה? רוצה לשנות משהו באתר? כותבים לעוזר, והוא עונה ומטפל.</b><small dir="ltr" lang="en">A question, or something you want changed? Write to the assistant.</small></span>
@@ -719,6 +747,8 @@ ${levelsHtml}
       </div>
     </div>`;
   rowLinks();
+  $('#mock-in').addEventListener('click', () => setStudentView(true));
+  $('#mock-reset')?.addEventListener('click', resetMock);
   $('#go-look')?.addEventListener('click', () => { ansFilter.show = 'look'; ansFilter.student = ''; ansFilter.test = ''; });
   $$('[data-pub]').forEach((c) => c.addEventListener('change', async () => {
     const t = data.tests.find((x) => x.id === c.dataset.pub);
@@ -815,7 +845,7 @@ async function board(id) {
   const p = a.perTest.find((x) => x.t.id === id) || (() => { const t = data.tests.find((x) => x.id === id); return t && analyze({ ...data, tests: [{ ...t, archived: false }] }).perTest[0]; })();
   if (!p) throw new Error('המבחן לא נמצא.');
   const { t: test, key, graded } = p;
-  const users = data.users;
+  const users = data.users.filter((u) => !u.mock);
   const qs = test.questions || [];
   const rowsSorted = [...graded].sort((x, y) => (y.s.submitted - x.s.submitted) || y.g.score - x.g.score || String(x.s.name).localeCompare(String(y.s.name)));
   const ins = insightsFor({ perTest: [p] }, users);
@@ -887,7 +917,7 @@ async function board(id) {
   });
   $('#csv').addEventListener('click', () => {
     const head = ['תלמיד/ה', 'אימייל', 'מצב', 'הושלם', 'ציון', 'מתוך', 'כל הניסיונות', ...qs.map((q, n) => `שאלה ${n + 1}: ${clean(q.prompt)}`)];
-    const rows = rowsSorted.map(({ s, g, tries }) => [s.name, s.email, s.submitted ? 'הושלם' : 'באמצע', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, tries.map((x) => x.pct + '%').join(' > '), ...g.rows.map((r) => (answered(r.given) ? `${r.final ? '✓' : '✗'} ${answerPlain(r.q, r.given)}` : ''))]);
+    const rows = rowsSorted.filter((x) => !x.s.mock).map(({ s, g, tries }) => [s.name, s.email, s.submitted ? 'הושלם' : 'באמצע', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, tries.map((x) => x.pct + '%').join(' > '), ...g.rows.map((r) => (answered(r.given) ? `${r.final ? '✓' : '✗'} ${answerPlain(r.q, r.given)}` : ''))]);
     download(`${test.title} - תוצאות.csv`, '﻿' + [head, ...rows].map((r) => r.map(csvCell).join(',')).join('\n'), 'text/csv');
   });
   $$('[data-who]').forEach((b) => b.addEventListener('click', () => modal(`<h2>מי ענה ${bd(b.dataset.what)}</h2><p>${b.dataset.who.split(', ').map((n) => bd(n)).join('<br>')}</p>`, [{ label: 'סגירה', value: true, cls: 'primary' }])));
@@ -1003,9 +1033,10 @@ async function studentPage(uid) {
   const fact = (label, value, extra = '') => `<div class="fact"><span class="fl">${label}</span><span class="fv">${value}</span>${extra}</div>`;
   app.innerHTML = `<div class="page"><a href="#/" class="back">→ ראשי</a>
     <div class="greet row"><div class="row-l"><span class="avatar lg">${u.photo ? `<img src="${h(u.photo)}" alt="" referrerpolicy="no-referrer">` : initials(u.name)}</span><div><h1>${bd(u.name)}</h1><p class="muted"><bdi dir="ltr">${h(u.email)}</bdi></p></div></div></div>
+    ${u.mock ? `<div class="note row mock-note"><span><b>🎒 זו תלמידה לדוגמה, לא תלמידה אמיתית.</b> ${u.id === ME.uid ? 'אלה התשובות שנתת בעצמך במצב תלמידה לדוגמה.' : 'אלה התשובות שמנהל/ת אחר/ת של האתר נתן/ה במצב תלמידה לדוגמה.'} אפשר לבדוק ולסמן אותן, ולתת ניסיון חוזר, בדיוק כמו לתלמידה אמיתית. הן לא נספרות בממוצעים ובסטטיסטיקה.</span>${u.id === ME.uid ? '<span class="row-l"><button class="btn sm" id="mock-in2">🎒 להמשיך כתלמידה לדוגמה</button><button class="btn sm" id="mock-reset2">🔄 איפוס: להתחיל מחדש</button></span>' : ''}</div>` : ''}
     ${u.hidden ? '<div class="note row"><span><b>התלמיד/ה הוסר/ה מהרשימה.</b> התשובות נשמרו, אבל לא נספרות בלוח ובסטטיסטיקה.</span><button class="btn sm primary" id="unhide">החזרה לרשימה</button></div>' : ''}
 
-    <section class="card sect">
+    ${u.mock ? '' : `<section class="card sect">
       <div class="sect-h"><h2>פרטים</h2></div>
       <div class="facts">
         ${fact('שם מלא', `<b>${bd(u.name)}</b>`, '<button class="btn sm" id="rename">שינוי השם</button>')}
@@ -1019,7 +1050,7 @@ async function studentPage(uid) {
       <label class="note-l"><span>הערה שלך על התלמיד/ה <span class="muted">(רק מי שמנהל את האתר רואה אותה)</span></span>
         <textarea id="note" rows="2" dir="auto" placeholder="למשל: צריכה חיזוק במילים של יחידה 2">${h(u.note || '')}</textarea></label>
       <div class="row-l"><button class="btn sm" id="savenote">שמירת ההערה</button></div>
-    </section>
+    </section>`}
 
     <div class="kpis">
       <div class="kpi"><span>ממוצע</span><b><bdi dir="ltr">${pcts.length ? avgOf(pcts) + '%' : '–'}</bdi></b></div>
@@ -1039,7 +1070,7 @@ async function studentPage(uid) {
         ${sub?.submitted ? `<div class="row-l sect-foot"><button class="btn sm" data-reopen="${h(sub.id)}">לתת ניסיון חוזר</button><span class="muted small">המבחן נפתח לתלמיד/ה מההתחלה. התשובות של עכשיו נשמרות.</span></div>` : ''}`}
     </section>`;
     }).join('')}
-    ${u.hidden || !u.email ? '' : '<p class="danger-zone"><button class="btn ghost sm danger" id="hide">הסרת התלמיד/ה מהרשימה</button> <span class="muted small">למשל מי שנכנס/ה בטעות. שום דבר לא נמחק, ואפשר להחזיר.</span></p>'}
+    ${u.hidden || !u.email || u.mock ? '' : '<p class="danger-zone"><button class="btn ghost sm danger" id="hide">הסרת התלמיד/ה מהרשימה</button> <span class="muted small">למשל מי שנכנס/ה בטעות. שום דבר לא נמחק, ואפשר להחזיר.</span></p>'}
   </div>`;
   $$('.try-tabs button').forEach((b) => b.addEventListener('click', () => {
     $$(`.try-tabs button[data-tt="${b.dataset.tt}"]`).forEach((x) => x.classList.toggle('on', x === b));
@@ -1051,7 +1082,9 @@ async function studentPage(uid) {
     try { await S.setConfig('students', { [uid]: patch }); toast(msg); return true; }
     catch (e) { toast('לא נשמר: ' + e.message, 'bad'); return false; }
   };
-  $('#rename').addEventListener('click', async () => {
+  $('#mock-in2')?.addEventListener('click', () => setStudentView(true));
+  $('#mock-reset2')?.addEventListener('click', resetMock);
+  $('#rename')?.addEventListener('click', async () => {
     const v = await askText('שינוי השם', u.name, 'השם הזה יופיע בלוח, בטבלאות ובקובצי האקסל.');
     if (!v || v === u.name) return;
     if (await save({ name: v }, 'השם נשמר')) refresh();
@@ -1063,7 +1096,7 @@ async function studentPage(uid) {
     catch (err) { toast('לא נשמר: ' + err.message, 'bad'); }
     refresh();
   });
-  $('#savenote').addEventListener('click', () => save({ note: $('#note').value.trim() }, 'ההערה נשמרה'));
+  $('#savenote')?.addEventListener('click', () => save({ note: $('#note').value.trim() }, 'ההערה נשמרה'));
   $('#hide')?.addEventListener('click', async () => {
     if (!(await modal(`<h2>להסיר את ${bd(u.name)} מהרשימה?</h2><p>התלמיד/ה לא יופיע/תופיע בלוח ובסטטיסטיקה. שום דבר לא נמחק, ואפשר להחזיר מתי שרוצים מהעמוד הראשי.</p>`, [{ label: 'ביטול', value: false }, { label: 'הסרה מהרשימה', value: true, cls: 'danger' }]))) return;
     if (await save({ hidden: true }, 'הוסר/ה מהרשימה')) location.hash = '#/';
@@ -1129,7 +1162,7 @@ async function answersPage() {
 async function statsPage() {
   const data = await loadAll();
   const a = analyze(data);
-  const { users } = data;
+  const users = data.users.filter((u) => !u.mock);
   const allScores = a.perTest.flatMap((p) => p.scores);
   const hardWords = a.perTest.flatMap((p) => p.qs.filter((q) => q.n >= 1).map((q) => ({ ...q, t: p.t }))).sort((x, y) => x.pct - y.pct).slice(0, 8);
   app.innerHTML = `<div class="page"><a href="#/" class="back">→ ראשי</a>
@@ -1528,7 +1561,7 @@ async function settingsPage() {
   $('#bcsv').addEventListener('click', async () => {
     const { tests, subs, grades, keys } = await loadAll();
     const head = ['מבחן', 'תלמיד/ה', 'אימייל', 'מצב', 'הושלם', 'ציון', 'מתוך', 'אחוז'];
-    const rows = subs.map((s) => {
+    const rows = subs.filter((s) => !s.mock).map((s) => {
       const t = tests.find((x) => x.id === s.testId);
       const g = t ? gradeOf(t, keys[t.id], s, grades[s.id]) : { score: '', total: '', pct: '' };
       return [t ? tName(t) : s.testId, s.name, s.email, s.submitted ? 'הושלם' : 'בתהליך', s.submittedAt ? new Date(s.submittedAt).toLocaleString('he-IL') : '', g.score, g.total, g.pct];
@@ -1541,5 +1574,6 @@ async function settingsPage() {
 S.onUser((u) => {
   ME = u;
   if (u && !u.teacher) studentView = false;
+  if (u?.teacher) svLevel = u.mockLevel === 'easy' ? 'easy' : 'regular';
   route();
 });

@@ -674,3 +674,19 @@ nav a:only-child { flex: 0 0 auto; }
 .atable tr.look td { background: #fffaf0; }
 @media (max-width: 860px) { table.cards tr.look { border-inline-start: 5px solid #f0c674; background: #fffaf0; } }
 .mark-q { color: #9a6a12; font-weight: 700; }
+
+/* Practice student (2026-12-10): an admin takes the tests herself; purple like the student-view bar */
+.mock-door { background: #f6eff9; border-color: #c9a8d6; }
+.mock-door:hover { border-color: #a57fb8; }
+.mock-door .hd-t .muted { line-height: 1.5; }
+.mock-door .mock-acts { display: flex; flex-direction: column; gap: 6px; align-items: stretch; flex: none; }
+.mock-row td { background: #faf6fc; }
+.mock-row .avatar { background: #efe3f3; }
+.mock-note { background: #f6eff9; border: 2px solid #c9a8d6; color: #4a2c57; }
+.mock-note .row-l { flex-wrap: wrap; gap: 8px; }
+.chip.hidden-t { background: #efe3f3; color: #4a2c57; }
+.tc-top { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 640px) {
+  .mock-door { flex-wrap: wrap; }
+  .mock-door .mock-acts { flex-basis: 100%; }
+}

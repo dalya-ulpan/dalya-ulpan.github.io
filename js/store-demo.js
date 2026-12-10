@@ -22,14 +22,14 @@ export const mode = 'demo';
 
 export async function onUser(cb) {
   await load();
-  if (as === 'teacher') return cb((me = { uid: 'teacher', email: OWNERS[0], name: 'Dalya Weisbrod', photo: '', teacher: true }));
+  if (as === 'teacher') return cb((me = { uid: 'teacher', email: OWNERS[0], name: 'Dalya Weisbrod', photo: '', teacher: true, mockLevel: S.users.teacher?.mockLevel || 'regular' }));
   const email = localStorage.getItem(K + '.email');
   if (!email) return cb(null);
   const teacher = OWNERS.includes(email);
   const uid = teacher ? 'teacher' : 'u_' + email;
   const name = teacher ? (email === OWNERS[0] ? 'Dalya Weisbrod' : 'Ariel') : email.split('@')[0];
   const fullName = S.users[uid]?.fullName || '';
-  me = { uid, email, name: fullName || name, fullName, photo: '', teacher, level: !teacher && S.levels[levelKey(email)]?.level === 'easy' ? 'easy' : 'regular' };
+  me = { uid, email, name: fullName || name, fullName, photo: '', teacher, mockLevel: S.users[uid]?.mockLevel || 'regular', level: !teacher && S.levels[levelKey(email)]?.level === 'easy' ? 'easy' : 'regular' };
   if (!teacher) { S.users[uid] = { ...S.users[uid], email, name, photo: '', lastSeen: Date.now() }; persist(); }
   cb(me);
 }
@@ -83,6 +83,13 @@ export async function reopen(subId) {
   (s.attempts ||= []).push({ answers: s.answers, startedAt: s.startedAt, submittedAt: s.submittedAt });
   Object.assign(s, { answers: {}, submitted: false, submittedAt: null, startedAt: Date.now() });
   persist();
+}
+export async function setMockLevel(level) { S.users[me.uid] = { ...S.users[me.uid], email: me.email, name: me.name, mockLevel: level }; me.mockLevel = level; persist(); }
+export async function resetMine() {
+  const ids = Object.keys(S.subs).filter((id) => S.subs[id].uid === me.uid);
+  for (const id of ids) { delete S.subs[id]; delete S.grades[id]; }
+  persist();
+  return ids.length;
 }
 export async function listLevels() { return clone(S.levels); }
 export async function setLevel(email, level) {
