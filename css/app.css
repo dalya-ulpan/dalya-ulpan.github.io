@@ -690,3 +690,29 @@ nav a:only-child { flex: 0 0 auto; }
   .mock-door { flex-wrap: wrap; }
   .mock-door .mock-acts { flex-basis: 100%; }
 }
+
+/* Going back and changing answers before sending (2026-12-19) */
+.dots button.d { border: 0; padding: 0; cursor: pointer; position: relative; font: inherit; }
+.dots button.d::after { content: ''; position: absolute; inset: -9px -3px; }
+.dots button.d:hover { background: var(--terra); opacity: .7; }
+.dots button.d.cur:hover { opacity: 1; }
+.nav-row { flex-wrap: wrap; }
+.nav-row #next { order: 2; } .nav-row #prev { order: 1; } .nav-row #tocheck { order: 3; }
+.enter-hint, .change-hint { margin: 8px 0 0; }
+.check-head h1 { margin: 0 0 8px; font-size: 26px; }
+.check-head p { margin: 4px 0; }
+.warn-line { color: #a4472f; font-weight: 700; }
+.review.pick { width: 100%; font: inherit; color: inherit; text-align: start; cursor: pointer; align-items: center; transition: transform .12s, box-shadow .12s; }
+.review.pick:hover { transform: translateY(-1px); box-shadow: 0 6px 18px rgba(0, 0, 0, .08); }
+.review.pick .qbody { flex: 1; min-width: 0; display: block; }
+.review.pick .qbody > span { display: block; }
+.review.pick .ans { display: flex; }
+.review.pick .change { flex: none; font-size: 14px; color: var(--terra); font-weight: 700; white-space: nowrap; }
+.review.pick.missing { border-inline-start-color: #e7a39a; background: var(--rose-l); }
+.review .miss { color: #a4472f; font-weight: 700; }
+.send-box { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; justify-content: space-between; margin-top: 14px; }
+@media (max-width: 560px) {
+  .nav-row .btn { flex: 1 1 auto; }
+  .send-box .btn { width: 100%; }
+  .check-head h1 { font-size: 22px; }
+}

@@ -343,11 +343,11 @@ async function takeTest(id, preview = false) {
           <div class="paint p1"></div><div class="paint p2"></div>
           <h1>${bd(test.title)}</h1><p class="muted big">${bd(test.subtitle || '')}</p>
           ${test.instructions ? `<div class="instructions">${test.instructions.split('\n').map((l) => `<p>${bd(l)}</p>`).join('')}</div>` : ''}
-          <ul class="howto"><li><b>${qs.length}</b> שאלות, אחת בכל פעם</li><li>עונים ועוברים לשאלה הבאה. ${teacher} בודקת את התשובות בעצמה ותגיד לך איך הלך</li>${hasFill ? '<li>במילה החסרה אפשר לכתוב בעברית או באותיות באנגלית. הכתיב לא חשוב</li>' : ''}<li>כל תשובה נשמרת. אפשר לעצור ולהמשיך אחר כך</li></ul>
+          <ul class="howto"><li><b>${qs.length}</b> שאלות, אחת בכל פעם</li><li>עונים ועוברים לשאלה הבאה. ${teacher} בודקת את התשובות בעצמה ותגיד לך איך הלך</li><li>אפשר לחזור לשאלות קודמות ולשנות תשובה. בסוף רואים את כל התשובות, ורק אז שולחים. אחרי השליחה אי אפשר לשנות</li>${hasFill ? '<li>במילה החסרה אפשר לכתוב בעברית או באותיות באנגלית. הכתיב לא חשוב</li>' : ''}<li>כל תשובה נשמרת. אפשר לעצור ולהמשיך אחר כך</li></ul>
           <button class="en-btn" id="enbtn" aria-expanded="false" dir="ltr" lang="en">Don't understand the Hebrew? Read the instructions in English</button>
           <div class="en-fb" id="enfb" dir="ltr" lang="en" hidden>
             ${test.instructionsEn ? test.instructionsEn.split('\n').map((l) => `<p>${enText(l)}</p>`).join('') : ''}
-            <ul><li><b>${qs.length}</b> questions, one at a time</li><li>Answer and go on to the next question. ${h(SITE.teacherEn || 'Your teacher')} checks the answers herself and will tell you how you did</li>${hasFill ? '<li>For the missing word you can write in Hebrew or in English letters. Spelling does not matter</li>' : ''}<li>Every answer is saved. You can stop and continue later</li></ul>
+            <ul><li><b>${qs.length}</b> questions, one at a time</li><li>Answer and go on to the next question. ${h(SITE.teacherEn || 'Your teacher')} checks the answers herself and will tell you how you did</li><li>You can go back to earlier questions and change an answer. At the end you see all your answers, and only then you send them. After you send, you can't change anything</li>${hasFill ? '<li>For the missing word you can write in Hebrew or in English letters. Spelling does not matter</li>' : ''}<li>Every answer is saved. You can stop and continue later</li></ul>
           </div>
           <button class="btn primary big" id="start">יאללה, מתחילים ←</button>
         </div>
@@ -358,27 +358,57 @@ async function takeTest(id, preview = false) {
     window.scrollTo(0, 0);
   }
 
-  let chosen = null; // the option picked on a choice question, until "next" is pressed
+  // Students may go back and change any answer until they send the test (2026-12-19, students asked, via Ariel).
+  // i = the question on screen; i === qs.length = the check page, where they look over everything and send.
+  // After sending the test is closed: only Dalya can give a second try.
+  let chosen = null; // the option picked on a choice question, until they move on
+  let checked = i >= qs.length; // they reached the check page once: every question then also offers the way back to it
+  const store = (q, value) => {
+    if (!answered(value) || String(value) === String(answers[q.id] ?? '')) return;
+    answers[q.id] = value;
+    if (preview) return;
+    S.saveAnswer(id, q.id, value).catch((e) => {
+      console.warn(e);
+      setTimeout(() => { if (answers[q.id] === value) S.saveAnswer(id, q.id, value).catch(() => {}); }, 3000);
+    });
+  };
+  const current = () => (qs[i].type === 'mc' ? chosen : clean($('#fill')?.value || ''));
+  const keep = () => { if (i < qs.length) store(qs[i], current()); };
+  const go = (to) => { keep(); i = Math.max(0, Math.min(to, qs.length)); draw(); window.scrollTo(0, 0); };
+  const dotsHtml = () => `<div class="dots">${qs.map((qq, j) => `<button type="button" class="d ${answered(answers[qq.id]) ? 'a' : ''} ${j === i ? 'cur' : ''}" data-j="${j}" aria-label="שאלה ${j + 1}" title="שאלה ${j + 1}"></button>`).join('')}</div>`;
+  const topHtml = (label) => `${preview ? tryBanner(id, true) : ''}
+        <div class="play-top">${preview ? '<span></span>' : '<a href="#/" class="back" id="exit">→ יציאה (התשובות נשמרות)</a>'}<span class="qcount muted">${label}</span></div>
+        ${dotsHtml()}`;
+  const wireTop = () => {
+    $$('.dots .d').forEach((b) => b.addEventListener('click', () => go(Number(b.dataset.j))));
+    $('#exit')?.addEventListener('click', keep);
+  };
+
   const draw = () => {
-    if (i >= qs.length) return finish();
+    if (i >= qs.length) return checkPage();
     const q = qs[i];
-    chosen = null;
-    const dots = qs.map((qq, j) => `<span class="d ${answered(answers[qq.id]) ? 'a' : ''} ${j === i ? 'cur' : ''}"></span>`).join('');
+    const had = answers[q.id];
+    chosen = q.type === 'mc' && answered(had) ? Number(had) : null;
     const input = q.type === 'fill' ? `<input class="blank" id="fill" dir="auto" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="…" aria-label="המילה החסרה">` : '';
     const last = i === qs.length - 1;
     app.innerHTML = `
-      <div class="page narrow play">${preview ? tryBanner(id, true) : ''}
-        <div class="play-top">${preview ? '<span></span>' : '<a href="#/" class="back">→ יציאה (התשובות נשמרות)</a>'}<span class="qcount muted">${i + 1} / ${qs.length}</span></div>
-        <div class="dots">${dots}</div>
+      <div class="page narrow play">${topHtml(`${i + 1} / ${qs.length}`)}
         <div class="card qcard" data-type="${q.type}">
           <div class="qmeta"><span>שאלה ${i + 1} מתוך ${qs.length}</span><span class="qlabel">${qLabel(q)}</span></div>
           ${promptHtml(q, input)}
           ${q.type === 'fill' ? '<p class="fill-hint muted small">אפשר לכתוב בעברית או באותיות באנגלית.</p><p class="fill-hint muted small" dir="ltr" lang="en">Hebrew or English letters are both fine.</p>' : ''}
           ${helpEn(q) ? `<button class="en-btn q-en" id="qenbtn" aria-expanded="false" dir="ltr" lang="en">Don't understand the sentence? Read it in English</button><div class="en-fb q-en-fb" id="qenfb" dir="ltr" lang="en" hidden><p>${enText(helpEn(q))}</p></div>` : ''}
-          ${q.type === 'mc' ? `<div class="opts">${(q.options || []).map((o, oi) => `<button class="opt" data-oi="${oi}" aria-pressed="false"><span class="ol">${LETTERS[oi]}</span>${bd(o)}</button>`).join('')}</div>` : ''}
-          <div class="check-row"><button class="btn primary" id="next" ${q.type === 'mc' ? 'disabled' : ''}>${last ? 'סיום ושליחה ←' : 'לשאלה הבאה ←'}</button>${q.type === 'fill' ? '<span class="muted small">אפשר גם ללחוץ Enter</span>' : ''}</div>
+          ${q.type === 'mc' ? `<div class="opts">${(q.options || []).map((o, oi) => `<button class="opt ${chosen === oi ? 'sel' : ''}" data-oi="${oi}" aria-pressed="${chosen === oi}"><span class="ol">${LETTERS[oi]}</span>${bd(o)}</button>`).join('')}</div>` : ''}
+          <div class="check-row nav-row">
+            ${i > 0 ? '<button class="btn" id="prev">→ לשאלה הקודמת</button>' : ''}
+            <button class="btn primary" id="next" ${q.type === 'mc' && chosen == null ? 'disabled' : ''}>${last ? 'לבדיקה ושליחה ←' : 'לשאלה הבאה ←'}</button>
+            ${checked && !last ? '<button class="btn ghost" id="tocheck">לבדיקה ושליחה ←</button>' : ''}
+          </div>
+          ${q.type === 'fill' ? '<p class="muted small enter-hint">אפשר גם ללחוץ Enter</p>' : ''}
+          ${answered(had) ? '<p class="muted small change-hint">זו התשובה שבחרת. אפשר לשנות אותה עד השליחה.</p>' : ''}
         </div>
       </div>`;
+    wireTop();
     $('#qenbtn')?.addEventListener('click', () => { const en = $('#qenfb'); en.hidden = !en.hidden; $('#qenbtn').setAttribute('aria-expanded', String(!en.hidden)); });
     if (q.type === 'mc') $$('.opt').forEach((b) => b.addEventListener('click', () => {
       chosen = Number(b.dataset.oi);
@@ -387,28 +417,71 @@ async function takeTest(id, preview = false) {
     }));
     else {
       const f = $('#fill');
+      if (answered(had)) f.value = had;
       f.focus();
       f.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); next(); } });
     }
+    $('#prev')?.addEventListener('click', () => go(i - 1));
+    $('#tocheck')?.addEventListener('click', () => go(qs.length));
     $('#next').addEventListener('click', next);
   };
 
-  let busy = false;
   function next() {
     const q = qs[i];
-    if (busy) return;
-    const value = q.type === 'mc' ? chosen : clean($('#fill').value);
-    if (!answered(value)) {
+    if (!answered(current()) && !answered(answers[q.id])) {
       if (q.type === 'fill') { $('#fill').classList.add('shake'); setTimeout(() => $('#fill')?.classList.remove('shake'), 500); $('#fill').focus(); }
       return;
     }
-    busy = true;
-    answers[q.id] = value;
-    if (!preview) S.saveAnswer(id, q.id, value).catch((e) => { console.warn(e); setTimeout(() => S.saveAnswer(id, q.id, value).catch(() => {}), 3000); });
-    i++; busy = false; draw(); window.scrollTo(0, 0);
+    go(i + 1);
   }
 
+  // The last stop before sending: every answer, each one can be opened and changed. Then "send", and it is closed.
+  function checkPage() {
+    checked = true;
+    const missing = qs.map((q, n) => (answered(answers[q.id]) ? null : n + 1)).filter(Boolean);
+    app.innerHTML = `
+      <div class="page narrow play">${topHtml('בדיקה לפני שליחה')}
+        <div class="card check-head">
+          <h1>כמעט סיימת! בדיקה לפני שליחה</h1>
+          <p>אלה התשובות שלך. רוצה לשנות משהו? לוחצים על השאלה, משנים, וחוזרים לכאן.</p>
+          <p><b>אחרי השליחה אי אפשר לשנות יותר.</b></p>
+          <p class="muted" dir="ltr" lang="en">Almost done! These are your answers. To change one, tap the question, change it and come back here. After you send, you can't change anything.</p>
+          ${missing.length ? `<p class="warn-line">⚠️ ${missing.length === 1 ? `לא ענית על שאלה ${missing[0]}` : `לא ענית על ${missing.length} שאלות: ${missing.join(', ')}`}</p>` : ''}
+        </div>
+        ${qs.map((q, n) => {
+          const v = answers[q.id];
+          return `
+          <button type="button" class="card review sent pick ${answered(v) ? '' : 'missing'}" data-j="${n}">
+            <span class="qnum">${n + 1}</span>
+            <span class="qbody">
+              ${asWord(q) ? `<span class="word sm">${bd(clean(q.prompt))}</span>` : `<span class="sentence sm" dir="rtl">${h(clean(q.prompt))}</span>`}
+              <span class="ans"><span class="lbl">התשובה שלך</span> ${answered(v) ? answerText(q, v) : '<span class="miss">עוד לא ענית</span>'}</span>
+            </span>
+            <span class="change">${answered(v) ? 'לשנות ✎' : 'לענות ✎'}</span>
+          </button>`;
+        }).join('')}
+        <div class="card send-box">
+          <button class="btn primary big" id="send">שליחה ל${teacher} ←</button>
+          <button class="btn" id="prev">→ חזרה לשאלה האחרונה</button>
+        </div>
+      </div>`;
+    wireTop();
+    $$('.review.pick').forEach((b) => b.addEventListener('click', () => go(Number(b.dataset.j))));
+    $('#prev').addEventListener('click', () => go(qs.length - 1));
+    $('#send').addEventListener('click', async () => {
+      const ok = await modal(`<h2>לשלוח את התשובות ל${teacher}?</h2>
+        <p>אחרי השליחה אי אפשר לחזור ולשנות.</p>
+        ${missing.length ? `<p class="warn-line">⚠️ ${missing.length === 1 ? 'שאלה אחת' : `${missing.length} שאלות`} בלי תשובה.</p>` : ''}
+        <p class="muted" dir="ltr" lang="en">Send your answers to ${h(SITE.teacherEn || 'your teacher')}? After you send, you can't go back and change them.</p>`,
+        [{ label: 'כן, לשלוח', value: true, cls: 'primary' }, { label: 'עוד לא, חזרה לבדיקה', value: false }]);
+      if (ok) finish();
+    });
+  }
+
+  let sending = false;
   async function finish() {
+    if (sending) return;
+    sending = true;
     if (preview) { window.scrollTo(0, 0); return resultPage(id, { test, sub: { id: '', answers, submitted: true, submittedAt: Date.now() } }); }
     loading();
     try { await S.submit(id, answers); } catch (e) { console.warn(e); }
